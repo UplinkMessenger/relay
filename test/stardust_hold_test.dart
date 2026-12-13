@@ -370,4 +370,67 @@ void main() {
       expect((hold.info()['hold'] as Map)['unbooked'], 1);
     });
   });
+
+  // The second review, 2026-12-13.
+  group('kept and told', () {
+    test('N1: a payout that waited a month for a wallet lands without an alarm', () async {
+      await pay(a, aliceKey, {'kind': 'tip', 'to': c, 'n': 40, 'id': 'd' * 32, 'm': m1});
+      now = now.add(const Duration(days: 31));
+      await settle();
+      wallets[c] = '0x00000000000000000000000000000000000000cc';
+      await settle();
+      expect(chain.balances['0x00000000000000000000000000000000000000cc'], whole(38));
+      expect(alarms, isEmpty);
+      expect(v.stopped, isNull);
+    });
+
+    test('a save that fails writes what a stop would lose apart at once', () async {
+      hold.setPrice(b, 50);
+      await pay(a, aliceKey, {'kind': 'dm', 'to': b, 'n': 50, 'id': 'd' * 32});
+      Directory('${dir.path}/stardust_hold.json.tmp').createSync();
+      hold.settle(b, 'd' * 32, keep: false);
+      final unbooked = File('${dir.path}/stardust_hold_unbooked.jsonl').readAsStringSync();
+      expect(unbooked, contains('"unsaved":true'));
+      expect(unbooked, contains('refund'));
+      expect((hold.info()['hold'] as Map)['unsaved'], isTrue);
+      await settle();
+      expect(sender.signs, 0, reason: 'nothing paid out while it can\'t be written down');
+      Directory('${dir.path}/stardust_hold.json.tmp').deleteSync();
+      await settle();
+      expect(chain.balances[alice], whole(2000));
+    });
+
+    test('the hold key can\'t be any other key the relay is given', () {
+      final f = File('${dir.path}/hold.key')..writeAsStringSync(Eip712.hex0x(holdKey));
+      final other = File('${dir.path}/other.key')..writeAsStringSync(Eip712.hex0x(List<int>.generate(32, (i) => i + 9)));
+      final v2c = StardustV2Config(chainId: 10143, rpc: const ['http://127.0.0.1:1'], token: token, bridge: bridge, signerKey: signerKey, payerKey: payerKey, fromBlock: 1000);
+      final env = {'GHOST_STARDUST_HOLD_KEY_FILE': f.path, 'GHOST_STARDUST_TREASURY': treasury, 'GHOST_APNS_KEY_FILE': '/nowhere'};
+      expect(StardustHoldConfig.from({...env, 'GHOST_NAMES_REGISTRAR_KEY_FILE': other.path}, v2c), isNotNull);
+      for (final name in ['GHOST_NAMES_REGISTRAR_KEY_FILE', 'GHOST_STARDUST_GUARDIAN_KEY_FILE', 'GHOST_RELAY_PROOFS_WATCHER_KEY_FILE']) {
+        expect(StardustHoldConfig.from({...env, name: f.path}, v2c), isNull, reason: name);
+      }
+    });
+
+    test('a payout left for a person: told it landed only where it did, told to retry it is sent afresh by the relay', () async {
+      await pay(a, aliceKey, {'kind': 'tip', 'to': c, 'n': 40, 'id': 'd' * 32, 'm': m1});
+      chain.balances[holdAddress] = whole(1);
+      wallets[c] = '0x00000000000000000000000000000000000000cc';
+      for (final wait in [0, 1, 10, 10]) {
+        now = now.add(Duration(minutes: wait, seconds: 1));
+        await settle();
+      }
+      expect(hold.stuck, 1);
+      final key = (jsonDecode(File('${dir.path}/stardust_hold.json').readAsStringSync())['payouts'] as Map).values.firstWhere((p) => (p as Map)['state'] == 'stuck')['key'] as String;
+      File('${dir.path}/stardust-hold-landed').writeAsStringSync('$key\n');
+      await settle();
+      expect(hold.stuck, 1, reason: 'the chain says it never landed');
+      chain.balances[holdAddress] = whole(38);
+      File('${dir.path}/stardust-hold-retry').writeAsStringSync('$key\n');
+      await settle();
+      expect(hold.stuck, 0);
+      expect(chain.balances['0x00000000000000000000000000000000000000cc'], whole(38));
+      expect(alarms, isEmpty);
+      expect(File('${dir.path}/stardust-hold-retry').existsSync(), isFalse, reason: 'taken once');
+    });
+  });
 }

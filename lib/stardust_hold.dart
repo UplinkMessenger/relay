@@ -72,8 +72,9 @@ class StardustHoldConfig {
   late final String address = Secp256k1.addressOfScalar(holdKey);
 
   /// From the environment: `GHOST_STARDUST_HOLD_KEY_FILE` and `GHOST_STARDUST_TREASURY`, with v2 on. Null (tips and
-  /// paid first messages off) where either is missing or bad, or the key is the payer's or the signer's: one key, one
-  /// job.
+  /// paid first messages off) where either is missing or bad, or the key is the payer's, the signer's, the treasury's
+  /// or that of any other `*_KEY_FILE` the relay is given (the names registrar's, the guardian's, a proofs watcher's):
+  /// one key, one job.
   static StardustHoldConfig? from(Map<String, String> env, StardustV2Config? v2) {
     if (v2 == null) return null;
     final keyFile = (env['GHOST_STARDUST_HOLD_KEY_FILE'] ?? '').trim();
@@ -88,6 +89,15 @@ class StardustHoldConfig {
     }
     final address = Secp256k1.addressOfScalar(key);
     if (address == v2.payer || address == Secp256k1.addressOfScalar(v2.signerKey) || address == treasury.toLowerCase()) return null;
+    for (final e in env.entries) {
+      if (e.key == 'GHOST_STARDUST_HOLD_KEY_FILE' || !e.key.endsWith('_KEY_FILE') || e.value.trim().isEmpty) continue;
+      try {
+        final other = Eip712.unhex(File(e.value.trim()).readAsStringSync().trim());
+        if (other.length == 32 && Secp256k1.addressOfScalar(other) == address) return null;
+      } catch (_) {
+        // Not a key of this kind (a push certificate, say): nothing to compare.
+      }
+    }
     return StardustHoldConfig(holdKey: key, treasury: treasury);
   }
 }
@@ -206,13 +216,21 @@ class StardustHold implements StardustKinds, HoldWatch {
     } catch (e) {
       if (!_unsaved) stderr.writeln('stardust hold: stardust_hold.json could not be written ($e): nothing is paid out until it can be');
       _unsaved = true;
+      // What a stop now would lose, written down apart at once (security review): every payout not landed and every
+      // first message held, for a person to put right should the relay stop before a save succeeds.
+      _unbookedPayment({
+        'unsaved': true,
+        'at': _ms,
+        'payouts': [for (final p in _payouts.values) if (p['state'] != 'done') p],
+        'dms': [for (final d in _dms.values) if (d['state'] == 'held') d],
+      }, count: false);
       return false;
     }
   }
 
   /// A payment into the hold wallet that couldn't be booked: written down apart for a person, never lost.
-  void _unbookedPayment(Map<String, Object?> what) {
-    _unbooked++;
+  void _unbookedPayment(Map<String, Object?> what, {bool count = true}) {
+    if (count) _unbooked++;
     stderr.writeln('stardust hold: a payment into the hold wallet could not be booked, for a person to pay on by hand: ${jsonEncode(what)}');
     final d = dataDir;
     if (d == null) return;
@@ -409,6 +427,7 @@ class StardustHold implements StardustKinds, HoldWatch {
     }
     _tips.removeWhere((t) => now - (t['at'] as int) > tipKept.inMilliseconds);
     _dms.removeWhere((_, d) => d['state'] != 'held' && now - ((d['ended'] as int?) ?? now) > dmKept.inMilliseconds);
+    await _takeWord();
     // Nothing is signed or sent while Stardust is stopped, or while what is written down isn't on disk.
     if (paused?.call() ?? false) return;
     if (_unsaved && !_save()) return;
@@ -450,7 +469,9 @@ class StardustHold implements StardustKinds, HoldWatch {
       }
       _save();
     }
-    _payouts.removeWhere((_, p) => p['state'] == 'done' && now - (p['at'] as int) > dmKept.inMilliseconds);
+    // Kept 30 days after it landed (never after it was written down: one that waited a month for a wallet would be gone
+    // before the watcher, a few blocks behind, met its transfer; security review N1), far past any block v2 reads.
+    _payouts.removeWhere((_, p) => p['state'] == 'done' && now - ((p['doneAt'] as int?) ?? now) > dmKept.inMilliseconds);
   }
 
   /// A payout signed and not known to be taken: landed already (an RPC took it without saying so), reverted, or sent
@@ -475,6 +496,7 @@ class StardustHold implements StardustKinds, HoldWatch {
   void _landed(Map<String, Object?> p) {
     p
       ..['state'] = 'done'
+      ..['doneAt'] = _ms
       ..remove('raw');
     if (p['toId'] != null) tell?.call(p['toId'] as String);
   }
@@ -498,7 +520,64 @@ class StardustHold implements StardustKinds, HoldWatch {
 
   void _stuck(Map<String, Object?> p, String why) {
     p['state'] = 'stuck';
-    stderr.writeln('stardust hold: a payment of ${p['amount']} to ${p['to']} (tx ${p['tx']}) $why: look at it by hand');
+    stderr.writeln('stardust hold: a payment of ${p['amount']} to ${p['to']} (payout ${p['key']}, tx ${p['tx']}, nonce ${p['nonce']}) $why: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
+  }
+
+  /// A person's word on payouts left for them, as files in the data folder, each a payout's key a line, taken once:
+  ///
+  /// - `stardust-hold-landed`: it landed after all. Taken only where the chain's receipt says so.
+  /// - `stardust-hold-retry`: it never landed and can't (the hold wallet's nonce count is past its nonce, checked by the
+  ///   person). Signed and sent afresh by the relay itself, so the watcher knows it; its old hash is kept too, so that
+  ///   one landing after all is a payment twice, never an alarm.
+  ///
+  /// Never transfer from the hold wallet by hand: anything the relay didn't write down stops Stardust.
+  Future<void> _takeWord() async {
+    final dir = dataDir;
+    if (dir == null) return;
+    for (final (name, retry) in [('stardust-hold-landed', false), ('stardust-hold-retry', true)]) {
+      final f = File('${dir.path}/$name');
+      if (!f.existsSync()) continue;
+      List<String> keys;
+      try {
+        keys = f.readAsLinesSync().map((l) => l.trim().toLowerCase()).where((l) => l.isNotEmpty).toList();
+        f.deleteSync();
+      } catch (_) {
+        continue;
+      }
+      for (final k in keys) {
+        final p = _payouts[k];
+        if (p == null || p['state'] != 'stuck') {
+          stderr.writeln('stardust hold: $name names $k, which is no payout left for a person: nothing done');
+          continue;
+        }
+        final tx = p['tx'] as String?;
+        final r = tx == null ? null : await chain.receipt(tx);
+        if (!retry) {
+          if (r == 1) {
+            _landed(p);
+            stderr.writeln('stardust hold: payout $k landed (tx $tx), by $name');
+          } else {
+            stderr.writeln('stardust hold: $name names $k, but the chain has no receipt for tx $tx: nothing done');
+          }
+          continue;
+        }
+        if (r == 1) {
+          _landed(p);
+          stderr.writeln('stardust hold: payout $k had landed after all (tx $tx): not sent again');
+          continue;
+        }
+        p
+          ..['state'] = 'waiting'
+          ..['tries'] = 0
+          ..['was'] = [...(p['was'] as List? ?? const []), ?tx]
+          ..remove('tx')
+          ..remove('raw')
+          ..remove('nonce')
+          ..remove('retryAt');
+        stderr.writeln('stardust hold: payout $k to be sent afresh, by $name');
+      }
+      _save();
+    }
   }
 
   /// Payments written down and not yet final, and those left for a person.
@@ -510,7 +589,7 @@ class StardustHold implements StardustKinds, HoldWatch {
     final t = tx.toLowerCase(), w = to.toLowerCase(), n = amount?.toString();
     // By its own hash, written down before it was sent ([_tick]), so known from the first block it could be in. Not by
     // wallet and amount alone: a transfer someone else made out of the hold wallet would pass as one on its way.
-    return _payouts.values.any((p) => p['tx'] == t && p['to'] == w && p['amount'] == n);
+    return _payouts.values.any((p) => (p['tx'] == t || (p['was'] as List? ?? const []).contains(t)) && p['to'] == w && p['amount'] == n);
   }
 
   @override
