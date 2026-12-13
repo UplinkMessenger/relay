@@ -135,6 +135,9 @@ void main() {
       m1: {'n': 100, 'by': {a: 100}},
     });
     expect(said.any((s) => s.$1 == b && s.$2['dir'] == 'stardust-tip' && s.$2['by'] == 'alice'), isTrue);
+    final byId = hold.read(['stardust', 'tips'], {'id': '${'d' * 32},${'e' * 32}'})!.$2['byId'] as Map;
+    expect(byId.keys, ['d' * 32], reason: 'a tip never paid is not there');
+    expect((byId['d' * 32] as Map)['n'], 100);
     expect(alarms, isEmpty, reason: 'the hold wallet\'s own payments are known to the watcher');
   });
 

@@ -327,6 +327,16 @@ class StardustHold implements StardustKinds, HoldWatch {
     };
   }
 
+  /// The paid tips asked by their ids (at most 50): who, to whom, how much, and their message's hash. A tip a chat
+  /// says was made and this relay doesn't know was never paid.
+  Map<String, Object?> tipsById(List<String> ids) {
+    final asked = {for (final i in ids.take(50)) i.toLowerCase()}..removeWhere((i) => !_goodId(i));
+    return {
+      for (final t in _tips)
+        if (asked.contains(t['id'])) t['id'] as String: {'from': t['from'], 'to': t['to'], 'n': t['n'], 'm': t['m'], 'at': t['at']},
+    };
+  }
+
   // --- paying out -----------------------------------------------------------------------------------------------------
 
   Future<void>? _ticking;
@@ -412,12 +422,13 @@ class StardustHold implements StardustKinds, HoldWatch {
 
   // --- the routes -------------------------------------------------------------------------------------------------
 
-  /// `GET /stardust/tips?m=…` and `GET /stardust/dm-price/<id>`: for anyone. Null where it isn't one of them.
+  /// `GET /stardust/tips?m=…` (by message hash) or `?id=…` (by tip id), and `GET /stardust/dm-price/<id>`: for anyone. Null where it isn't one of them.
   (int, Map<String, Object?>)? read(List<String> segments, Map<String, String> query) {
     if (segments.length == 2 && segments[1] == 'tips') {
-      final m = (query['m'] ?? '').split(',').where((h) => h.isNotEmpty).toList();
-      if (m.isEmpty || m.length > 50) return (HttpStatus.badRequest, {'ok': false, 'error': 'bad_request'});
-      return (HttpStatus.ok, {'ok': true, 'tips': tipsOn(m)});
+      List<String> list(String name) => (query[name] ?? '').split(',').where((h) => h.isNotEmpty).toList();
+      final m = list('m'), ids = list('id');
+      if ((m.isEmpty && ids.isEmpty) || m.length > 50 || ids.length > 50) return (HttpStatus.badRequest, {'ok': false, 'error': 'bad_request'});
+      return (HttpStatus.ok, {'ok': true, if (m.isNotEmpty) 'tips': tipsOn(m), if (ids.isNotEmpty) 'byId': tipsById(ids)});
     }
     if (segments.length == 3 && segments[1] == 'dm-price') {
       if (!_goodId(segments[2])) return (HttpStatus.badRequest, {'ok': false, 'error': 'bad_request'});
