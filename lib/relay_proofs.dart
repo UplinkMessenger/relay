@@ -482,6 +482,15 @@ class ProofWatcher {
   /// next (in another order), so a relay that answers slowly, or a byte at a time, holds up one look and no more.
   static const lookFor = Duration(seconds: 30), roundFor = Duration(minutes: 8);
 
+  /// A relay whose look took more than a sixth of [look] (5 s; a /reward is answered in well under one) is slow: it is
+  /// left out of the next 1, 2, 4 … rounds, at most [mostSkipped] (six hours), until a look at it is quick again. So
+  /// relays made to answer slowly, however many, take a few looks a round between them and can't crowd the rest out
+  /// (second security review of 2026-12-13). Skipped rounds are not looks: they count neither for it nor against it.
+  static const mostSkipped = 36;
+  final Map<String, ({int slow, int until})> _slow = {};
+  int _round = 0;
+  Duration get _slowAfter => look ~/ 6;
+
   /// Looks at every claimed relay once, as far as [roundFor] allows.
   Future<void> tick() async {
     if (_ticking) return;
@@ -500,14 +509,26 @@ class ProofWatcher {
         }
       }
       _known.removeWhere((_, k) => k.listed + rememberDays < today);
-      final round = [for (final e in _known.entries) (relay: e.key, host: e.value.host)]..shuffle(_random);
+      _round++;
+      _slow.removeWhere((r, _) => !_known.containsKey(r));
+      final round = [
+        for (final e in _known.entries)
+          if ((_slow[e.key]?.until ?? 0) <= _round) (relay: e.key, host: e.value.host),
+      ]..shuffle(_random);
       if (round.length > mostTargets) round.removeRange(mostTargets, round.length);
       var next = 0;
       Future<void> worker() async {
         while (next < round.length && clock.elapsed < roundFor) {
           final t = round[next++];
           if (!Observation._name.hasMatch(t.relay)) continue;
+          final took = Stopwatch()..start();
           final ok = await _ask(t.host, t.relay);
+          if (took.elapsed > _slowAfter) {
+            final n = (_slow[t.relay]?.slow ?? 0) + 1;
+            _slow[t.relay] = (slow: n, until: _round + 1 + min(1 << min(n - 1, 10), mostSkipped));
+          } else {
+            _slow.remove(t.relay);
+          }
           _roll();
           final o = _today[t.relay] ??= Observation(relay: t.relay);
           if (o.looks >= 0xffff) continue;

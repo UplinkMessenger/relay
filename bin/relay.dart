@@ -238,7 +238,12 @@ Future<void> _main(List<String> args) async {
   final proofsConfig = ProofsConfig.from(env);
   ProofKeeper? proofKeeper;
   var proofsBroken = false;
-  final proofsKeep = proofsConfig != null && proofsConfig.keep;
+  // GHOST_PROOFS=1 alone decides that rewards wait for proofs: a config that doesn't read (the contract not an address,
+  // the list not https) fails closed below, never back to paying on this relay's own count.
+  final proofsKeep = env['GHOST_PROOFS'] == '1';
+  if ((proofsKeep || env['GHOST_PROOFS_WATCH'] == '1') && proofsConfig == null) {
+    stderr.writeln('relay: relay proofs are asked for but their settings don\'t read: GHOST_PROOFS_CONTRACT must be an address and GHOST_PROOFS_LIST, if set, https');
+  }
   final rewards = env['GHOST_REWARDS'] == '1'
       ? Rewards(
           dataDir: data,
@@ -425,7 +430,7 @@ Future<void> _main(List<String> args) async {
   // GHOST_NAMES_REGISTRAR_KEY_FILE, else v2's payer (never on a main network). Only on the relay that
   // keeps the one directory (uplink-main).
   if (proofsKeep) {
-    if (payer == null || rewards == null || proofsConfig.watchers.isEmpty) {
+    if (proofsConfig == null || payer == null || rewards == null || proofsConfig.watchers.isEmpty) {
       proofsBroken = true;
       stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; no day is paid until it is fixed (or GHOST_PROOFS is taken out)');
     } else {

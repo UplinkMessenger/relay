@@ -218,8 +218,48 @@ void main() {
       final today = jsonDecode(File('${dir.path}/proofs/watch-today.json').readAsStringSync()) as Map;
       final by = {for (final o in today['leaves'] as List) (o as Map)['relay']: o};
       expect(by[up.name]!['up'], 2);
-      expect(by[slow.name]!['looks'], 2);
+      expect(by[slow.name]!['looks'], 1, reason: 'slow once, it sits out the next round');
       expect(by[slow.name]!['up'], 0);
+    });
+
+    test('backs off relays whose looks are slow, so many of them can\'t crowd out the rest', () async {
+      final good = Far(1, 'ab' * 16);
+      final pits = [for (var i = 0; i < 160; i++) 'c${i.toString().padLeft(3, '0')}'.padRight(32, '0')];
+      var quick = <String>{};
+      final w = ProofWatcher(
+        dataDir: dir,
+        chainId: chain,
+        contract: contract,
+        targets: () async => [(relay: good.name, host: 'good.example'), for (final p in pits) (relay: p, host: '$p.example')],
+        fetch: (u) async {
+          if (u.host == 'good.example') return good.card(u.queryParameters['c']);
+          final name = u.host.split('.').first;
+          if (!quick.contains(name)) await Future<void>.delayed(const Duration(milliseconds: 150)); // a tarpit
+          return null;
+        },
+        now: () => DateTime.utc(2026, 1, 1),
+        look: const Duration(milliseconds: 120),
+      )..start(timer: false);
+      for (var i = 0; i < 12; i++) {
+        await w.tick();
+      }
+      Map<Object?, Object?> leaves() => {
+        for (final o in (jsonDecode(File('${dir.path}/proofs/watch-today.json').readAsStringSync()) as Map)['leaves'] as List) (o as Map)['relay']: o,
+      };
+      var by = leaves();
+      expect((by[good.name] as Map)['looks'], 12, reason: 'looked at every round');
+      expect((by[good.name] as Map)['up'], 12);
+      for (final p in pits) {
+        expect((by[p] as Map)['looks'], lessThanOrEqualTo(4), reason: 'a tarpit sits out 1, 2, 4, 8 … rounds');
+      }
+      // One that answers quickly again is back every round once its time out ends.
+      quick = {pits.first};
+      for (var i = 0; i < 40; i++) {
+        await w.tick();
+      }
+      by = leaves();
+      expect((by[pits.first] as Map)['looks'], greaterThan(30));
+      expect((by[pits.last] as Map)['looks'], lessThanOrEqualTo(6));
     });
 
     test('goes on looking at a relay the list stops naming', () async {
