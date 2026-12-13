@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,9 @@ import 'package:test/test.dart';
 /// whole, and rewards pay only relays a quorum of watchers saw up.
 
 List<int> key(int n) => [...List.filled(31, 0), n];
+
+/// Lets the ticks that [ProofKeeper.closed] starts run to their end.
+Future<void> settled() => Future<void>.delayed(const Duration(milliseconds: 20));
 const chain = 10143, contract = '0x5fbdb2315678afecb367f032d93f642f64180aa3', day = 20454;
 
 /// A relay somewhere, answering `/reward?c=` signed by the key its name is made from.
@@ -195,6 +199,57 @@ void main() {
       expect(again.address, w.address);
       expect(File('${dir.path}/proofs/watcher.key').readAsStringSync(), isNot(contains(w.address.substring(2))));
     });
+
+    test('a relay that never answers holds up one look, not the round', () async {
+      final up = Far(1, 'ab' * 16), slow = Far(2, 'ab' * 16);
+      final w = ProofWatcher(
+        dataDir: dir,
+        chainId: chain,
+        contract: contract,
+        targets: () async => [(relay: slow.name, host: 'slow.example'), (relay: up.name, host: 'up.example')],
+        fetch: (u) => u.host == 'up.example' ? Future.value(up.card(u.queryParameters['c'])) : Completer<Map<String, dynamic>?>().future,
+        now: () => DateTime.utc(2026, 1, 1),
+        look: const Duration(milliseconds: 200),
+      )..start(timer: false);
+      final clock = Stopwatch()..start();
+      await w.tick();
+      await w.tick();
+      expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
+      final today = jsonDecode(File('${dir.path}/proofs/watch-today.json').readAsStringSync()) as Map;
+      final by = {for (final o in today['leaves'] as List) (o as Map)['relay']: o};
+      expect(by[up.name]!['up'], 2);
+      expect(by[slow.name]!['looks'], 2);
+      expect(by[slow.name]!['up'], 0);
+    });
+
+    test('goes on looking at a relay the list stops naming', () async {
+      final a = Far(1, 'ab' * 16), b = Far(2, 'ab' * 16);
+      var list = [(relay: a.name, host: 'a.example'), (relay: b.name, host: 'b.example')];
+      final w = ProofWatcher(
+        dataDir: dir,
+        chainId: chain,
+        contract: contract,
+        targets: () async => list,
+        fetch: (u) async => (u.host == 'a.example' ? a : b).card(u.queryParameters['c']),
+        now: () => DateTime.utc(2026, 1, 1),
+      )..start(timer: false);
+      await w.tick();
+      list = [(relay: a.name, host: 'a.example')];
+      await w.tick();
+      w.stop();
+      // Kept across a restart too.
+      final again = ProofWatcher(dataDir: dir, chainId: chain, contract: contract, targets: () async => list, fetch: (u) async => (u.host == 'a.example' ? a : b).card(u.queryParameters['c']), now: () => DateTime.utc(2026, 1, 1))..start(timer: false);
+      await again.tick();
+      final today = jsonDecode(File('${dir.path}/proofs/watch-today.json').readAsStringSync()) as Map;
+      final by = {for (final o in today['leaves'] as List) (o as Map)['relay']: o};
+      expect(by[b.name]!['up'], 3, reason: 'still looked at after the list dropped it');
+    });
+
+    test('makes its key readable by this user alone', () {
+      ProofWatcher(dataDir: dir, chainId: chain, contract: contract, targets: () async => const []).start(timer: false);
+      if (!Platform.isWindows) expect(File('${dir.path}/proofs/watcher.key').statSync().mode & 0x1ff, 0x180);
+      expect(File('${dir.path}/proofs/watcher.key.tmp').existsSync(), isFalse);
+    });
   });
 
   group('the keeper', () {
@@ -202,7 +257,16 @@ void main() {
     setUp(() async => dir = await Directory.systemTemp.createTemp('ghost-proofs-keep'));
     tearDown(() => dir.delete(recursive: true));
 
-    ProofKeeper keeper(Map<String, Map<String, Object?>?> served, {required DateTime Function() now, Set<String>? watchers, BigInt? payoutRoot, FakePayer? payer, List<String>? said}) {
+    ProofKeeper keeper(
+      Map<String, Map<String, Object?>?> served, {
+      required DateTime Function() now,
+      Set<String>? watchers,
+      BigInt? payoutRoot,
+      FakePayer? payer,
+      List<String>? said,
+      Future<int?> Function(String tx)? receipt,
+      BigInt Function()? quorum,
+    }) {
       final on = watchers ?? {for (final n in [2, 3, 4]) Secp256k1.addressOfScalar(key(n))};
       return ProofKeeper(
         dataDir: dir,
@@ -211,12 +275,12 @@ void main() {
         watcherHosts: served.keys.toList(),
         read: (to, data) async {
           final sel = Eip712.hex0x(data.sublist(0, 4));
-          if (sel == Eip712.hex0x(ProofWords.quorumCall())) return BigInt.two;
+          if (sel == Eip712.hex0x(ProofWords.quorumCall())) return quorum?.call() ?? BigInt.two;
           if (sel == Eip712.hex0x(ProofWords.payoutRootCall(0).sublist(0, 4))) return payoutRoot ?? BigInt.zero;
           final who = Eip712.hex0x(data.sublist(16, 36));
           return on.contains(who) ? BigInt.one : BigInt.zero;
         },
-        receipt: (_) async => null,
+        receipt: receipt ?? (_) async => null,
         payer: payer ?? FakePayer(),
         fetch: (u) async => served[u.host],
         say: said?.add,
@@ -256,7 +320,7 @@ void main() {
       final k = keeper({'w2.example': json(signedDay(2, two())), 'w3.example': json(signedDay(3, two()))}, now: () => now, payer: payer);
       await k.seenOf('2026-01-01');
       k.closed('2026-01-01', [Payout(relay: 'bb' * 16, amount: 0, seen: 0, probes: 144, up: 10, people: 0, counted: 0), Payout(relay: 'aa' * 16, amount: 21, seen: 2, probes: 144, up: 140, people: 3, counted: 10 << 20)]);
-      await k.tick();
+      await settled();
       expect(payer.sent.length, 1);
       expect(payer.sent.single.$1, contract);
       expect(payer.sent.single.$3, ProofKeeper.gasFor(2));
@@ -281,16 +345,118 @@ void main() {
       final k = keeper(const {}, now: () => now, payer: payer, payoutRoot: ours);
       await k.seenOf('2026-01-01');
       k.closed('2026-01-01', p);
-      await k.tick();
+      await settled();
       expect(payer.sent, isEmpty);
       expect(k.dayOf('2026-01-01')!['posted'], isTrue);
 
       final said = <String>[];
       final other = keeper(const {}, now: () => now, payer: payer, payoutRoot: BigInt.from(5), said: said);
       other.closed('2026-01-02', p);
-      await other.tick();
+      await settled();
       expect(payer.sent, isEmpty);
       expect(said.single, contains('another payouts\' root'));
+    });
+
+    final paid = [Payout(relay: 'aa' * 16, amount: 21, seen: 2, probes: 144, up: 140, people: 3, counted: 10 << 20)];
+
+    test('takes a send that went through as posted, whatever a lagging RPC reads, and counts only reverts', () async {
+      var now = DateTime.utc(2026, 1, 2, 4);
+      final payer = FakePayer();
+      int? r;
+      final said = <String>[];
+      final k = keeper({'w2.example': json(signedDay(2, two())), 'w3.example': json(signedDay(3, two()))}, now: () => now, payer: payer, receipt: (_) async => r, said: said);
+      await k.seenOf('2026-01-01');
+      k.closed('2026-01-01', paid);
+      await settled();
+      expect(payer.sent.length, 1);
+      // The chain still reads no root (an RPC behind the rest): no receipt yet, so nothing is sent again or counted.
+      now = now.add(const Duration(minutes: 5));
+      await k.tick();
+      expect(payer.sent.length, 1);
+      // It went through: posted, though the root still reads 0.
+      r = 1;
+      await k.tick();
+      expect(k.dayOf('2026-01-01')!['posted'], isTrue);
+      await k.tick();
+      expect(payer.sent.length, 1);
+
+      // Another day whose every send reverts: five, then it gives up.
+      r = 0;
+      final k2 = keeper({'w2.example': json(signedDay(2, two(), d: day + 1)), 'w3.example': json(signedDay(3, two(), d: day + 1))}, now: () => now, payer: payer, receipt: (_) async => r, said: said);
+      now = DateTime.utc(2026, 1, 3, 4);
+      await k2.seenOf('2026-01-02');
+      k2.closed('2026-01-02', paid);
+      await settled();
+      for (var i = 0; i < 6; i++) {
+        await k2.tick();
+      }
+      expect(k2.dayOf('2026-01-02')!['gaveUp'], isTrue);
+      expect(said.last, contains('reverted five times'));
+    });
+
+    test('posts a day against the watchers and quorum the chain has when it posts', () async {
+      final now = DateTime.utc(2026, 1, 2, 4);
+      final payer = FakePayer();
+      final on = {for (final n in [2, 3, 4]) Secp256k1.addressOfScalar(key(n))};
+      var q = BigInt.two;
+      final said = <String>[];
+      final served = {for (final n in [2, 3, 4]) 'w$n.example': json(signedDay(n, two()))};
+      final k = keeper(served, now: () => now, payer: payer, watchers: on, quorum: () => q, said: said, receipt: (_) async => 1);
+      await k.seenOf('2026-01-01');
+      // Key 4 is removed between the gathering and the post: it is left out, and named as dropped.
+      on.remove(Secp256k1.addressOfScalar(key(4)));
+      k.closed('2026-01-01', paid);
+      await settled();
+      expect(payer.sent.length, 1);
+      final ws = [signedDay(2, two()), signedDay(3, two())]..sort((a, b) => a.watcher.compareTo(b.watcher));
+      final pr = ProofWords.root([ProofWords.payoutLeaf(day, paid.single)]);
+      expect(Eip712.hex0x(payer.sent.single.$2), Eip712.hex0x(ProofWords.postDayCall(day, ws, pr, 1, 21)));
+      final j = k.dayOf('2026-01-01')!;
+      expect(j['dropped'], [Secp256k1.addressOfScalar(key(4))]);
+      expect(j['watchersRoot'], Eip712.hex0x(ProofCheck.watchersRoot(ws)));
+      await k.tick();
+      expect(k.dayOf('2026-01-01')!['posted'], isTrue);
+
+      // The quorum raised above what is left: the day waits, unsent and uncounted, and says why.
+      final k2 = keeper({for (final n in [2, 3]) 'w$n.example': json(signedDay(n, two(), d: day + 1))}, now: () => DateTime.utc(2026, 1, 3, 4), payer: payer, watchers: on, quorum: () => q, said: said);
+      await k2.seenOf('2026-01-02');
+      q = BigInt.from(3);
+      k2.closed('2026-01-02', paid);
+      await settled();
+      await k2.tick();
+      expect(payer.sent.length, 1);
+      expect(k2.dayOf('2026-01-02')!['blocked'], contains('fewer than the quorum of 3'));
+      expect(k2.dayOf('2026-01-02')!['gaveUp'], isNot(isTrue));
+      // Brought back down, it goes.
+      q = BigInt.two;
+      await k2.tick();
+      expect(payer.sent.length, 2);
+    });
+  });
+
+  group('fetching', () {
+    test('a server that sends a byte at a time is cut off at the deadline, not after each byte', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((r) async {
+        r.response.headers.contentType = ContentType.json;
+        r.response.bufferOutput = false;
+        r.response.write('{');
+        await r.response.flush();
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          try {
+            r.response.write(' ');
+            await r.response.flush();
+          } catch (_) {
+            return;
+          }
+        }
+      });
+      final clock = Stopwatch()..start();
+      final j = await ProofFetch.get(Uri.parse('http://127.0.0.1:${server.port}/reward'), localForTests: true, within: const Duration(seconds: 1));
+      expect(j, isNull);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 3)));
+      await server.close(force: true);
     });
   });
 
@@ -307,6 +473,12 @@ void main() {
       final rows = [Payout(relay: 'aa' * 16, amount: 20, seen: 2, probes: 144, up: 140, people: 3, counted: 0), Payout(relay: 'bb' * 16, amount: 20, seen: 2, probes: 144, up: 144, people: 3, counted: 0)];
       final problems = ProofCheck.day(dayJson(rows), domain: domain, chainWatchersRoot: ProofCheck.watchersRoot(ws), chainPayoutRoot: rootOf(rows), quorum: 2);
       expect(problems, [contains('says seen by 2, the watchers\' leaves say 0'), contains('paid 20 but seen up by 0')]);
+    });
+
+    test('shows a relay a quorum saw up that the payouts leave out', () {
+      final rows = [Payout(relay: 'bb' * 16, amount: 0, seen: 0, probes: 144, up: 10, people: 0, counted: 0)];
+      final problems = ProofCheck.day(dayJson(rows), domain: domain, chainWatchersRoot: ProofCheck.watchersRoot(ws), chainPayoutRoot: rootOf(rows), quorum: 2);
+      expect(problems, [contains('${'aa' * 16}: seen up by 2 watchers but left out of the payouts')]);
     });
 
     test('shows a payout more than the keeper\'s own count earns, a pool overspent, and roots that aren\'t the chain\'s', () {

@@ -309,6 +309,12 @@ class ProofCheck {
       final most = Rewards.due(probes: p.probes, up: p.up, bytes: p.counted, people: p.people);
       if (p.amount > most) problems.add('${p.relay}: paid ${p.amount}, more than its own count earns ($most)');
     }
+    // Watchers go on looking at a relay the keeper's list stops naming (ProofWatcher's _known), and the keeper never
+    // lets a claimed relay go: one seen up by a quorum and missing from the rows was left out.
+    final rowed = {for (final p in payouts) p.relay};
+    for (final e in seen.entries) {
+      if (e.value >= quorum && !rowed.contains(e.key)) problems.add('${e.key}: seen up by ${e.value} watchers but left out of the payouts');
+    }
     if (pj is Map && pj['total'] != total) problems.add('the total says ${pj['total']}, the rows add up to $total');
     if (pool != null && total > pool) problems.add('paid $total in all, more than the pool of $pool');
     return problems;
@@ -327,9 +333,13 @@ class ProofWatcher {
     Future<Map<String, dynamic>?> Function(Uri url)? fetch,
     DateTime Function()? now,
     Random? random,
+    this.look = lookFor,
   }) : _fetchWith = fetch,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure();
+
+  /// How long one look may take in all ([lookFor]; shorter in tests).
+  final Duration look;
 
   final Directory dataDir;
   final int chainId;
@@ -355,7 +365,12 @@ class ProofWatcher {
   late final List<int> _domain = ProofWords.domain(chainId: chainId, contract: contract);
   int _day = -1;
   final Map<String, Observation> _today = {};
-  List<({String relay, String host})> _last = const [];
+
+  /// Every relay [targets] has listed, by name: its host and the day it was last listed. A relay is looked at for
+  /// [rememberDays] after it was last listed, so one the list leaves out goes on being looked at, and a day it was seen
+  /// up but has no payout row shows ([ProofCheck.day]).
+  final Map<String, ({String host, int listed})> _known = {};
+  static const rememberDays = 40;
   Timer? _timer;
   bool _ticking = false;
 
@@ -382,8 +397,16 @@ class ProofWatcher {
           }
         } catch (_) {}
       }
-      final tmp = File('${_keyFile.path}.tmp')..writeAsStringSync(Eip712.hex0x(_key).substring(2));
-      if (!Platform.isWindows) Process.runSync('chmod', ['600', tmp.path]);
+      // Made empty and closed to all but this user before the key goes in; where that can't be done, no watcher.
+      final tmp = File('${_keyFile.path}.tmp')..writeAsStringSync('');
+      if (!Platform.isWindows) {
+        final chmod = Process.runSync('chmod', ['600', tmp.path]);
+        if (chmod.exitCode != 0 || tmp.statSync().mode & 0x3f != 0) {
+          tmp.deleteSync();
+          throw StateError('proofs: watcher.key could not be made readable by this user alone');
+        }
+      }
+      tmp.writeAsStringSync(Eip712.hex0x(_key).substring(2), flush: true);
       tmp.renameSync(_keyFile.path);
     }
     if (_key.length != 32) throw StateError('proofs: watcher.key is not a key');
@@ -393,6 +416,10 @@ class ProofWatcher {
       for (final r in j['leaves'] as List) {
         final o = Observation.from(r);
         if (o != null) _today[o.relay] = o;
+      }
+      for (final e in ((j['known'] as Map?) ?? const {}).entries) {
+        final v = e.value;
+        if (e.key is String && v is Map && v['host'] is String && v['listed'] is int) _known[e.key as String] = (host: v['host'] as String, listed: v['listed'] as int);
       }
     } catch (_) {}
     if (timer) _timer = Timer.periodic(every, (_) => unawaited(tick()));
@@ -442,23 +469,43 @@ class ProofWatcher {
 
   void _save() {
     try {
-      final tmp = File('${_todayFile.path}.tmp')..writeAsStringSync(jsonEncode({'n': _day, 'leaves': [for (final o in _today.values) o.toJson()]}));
+      final tmp = File('${_todayFile.path}.tmp')..writeAsStringSync(jsonEncode({
+          'n': _day,
+          'leaves': [for (final o in _today.values) o.toJson()],
+          'known': {for (final e in _known.entries) e.key: {'host': e.value.host, 'listed': e.value.listed}},
+        }));
       tmp.renameSync(_todayFile.path);
     } catch (_) {}
   }
 
-  /// Looks at every claimed relay once.
+  /// How long one look may take in all, and one round of looks: a round that runs out of time leaves the rest for the
+  /// next (in another order), so a relay that answers slowly, or a byte at a time, holds up one look and no more.
+  static const lookFor = Duration(seconds: 30), roundFor = Duration(minutes: 8);
+
+  /// Looks at every claimed relay once, as far as [roundFor] allows.
   Future<void> tick() async {
     if (_ticking) return;
     _ticking = true;
+    final clock = Stopwatch()..start();
     try {
       _roll();
-      final list = await targets();
-      if (list != null) _last = list.take(mostTargets).toList();
+      List<({String relay, String host})>? list;
+      try {
+        list = await targets().then<List<({String relay, String host})>?>((l) => l).timeout(look, onTimeout: () => null);
+      } catch (_) {}
+      final today = _dayOf(_now());
+      if (list != null) {
+        for (final t in list.take(mostTargets)) {
+          if (Observation._name.hasMatch(t.relay)) _known[t.relay] = (host: t.host, listed: today);
+        }
+      }
+      _known.removeWhere((_, k) => k.listed + rememberDays < today);
+      final round = [for (final e in _known.entries) (relay: e.key, host: e.value.host)]..shuffle(_random);
+      if (round.length > mostTargets) round.removeRange(mostTargets, round.length);
       var next = 0;
       Future<void> worker() async {
-        while (next < _last.length) {
-          final t = _last[next++];
+        while (next < round.length && clock.elapsed < roundFor) {
+          final t = round[next++];
           if (!Observation._name.hasMatch(t.relay)) continue;
           final ok = await _ask(t.host, t.relay);
           _roll();
@@ -470,7 +517,8 @@ class ProofWatcher {
         }
       }
 
-      await Future.wait([for (var i = 0; i < atOnce; i++) worker()]);
+      // Each look ends within [look]; this is only a backstop.
+      await Future.wait([for (var i = 0; i < atOnce; i++) worker()]).timeout(roundFor + look * 2, onTimeout: () => const []);
       _save();
     } finally {
       _ticking = false;
@@ -490,7 +538,9 @@ class ProofWatcher {
     final name = host.split(':').first;
     final local = localForTests && (name == '127.0.0.1' || name == 'localhost');
     final c = [for (var i = 0; i < 16; i++) _random.nextInt(256)].map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    final j = await (_fetchWith ?? (Uri u) => ProofFetch.get(u, localForTests: localForTests))(Uri.parse('${local ? 'http' : 'https'}://$host/reward?c=$c'));
+    final j = await (_fetchWith ?? (Uri u) => ProofFetch.get(u, localForTests: localForTests, within: look))(
+      Uri.parse('${local ? 'http' : 'https'}://$host/reward?c=$c'),
+    ).then<Map<String, dynamic>?>((j) => j).timeout(look, onTimeout: () => null).catchError((Object _) => null);
     return j != null && j['relay'] == relay && RewardCard.check(j, c);
   }
 }
@@ -498,7 +548,8 @@ class ProofWatcher {
 /// A GET of a small JSON answer, only ever over https to a public address (rewards.dart's own rule, audit of
 /// 2026-12-11, L17), never following a redirect.
 class ProofFetch {
-  static Future<Map<String, dynamic>?> get(Uri url, {bool localForTests = false, int most = 4096}) async {
+  /// The whole of a GET, from the name's lookup to the last byte, ends within [within] ([ProofWatcher.lookFor]).
+  static Future<Map<String, dynamic>?> get(Uri url, {bool localForTests = false, int most = 4096, Duration within = ProofWatcher.lookFor}) async {
     if (url.scheme != 'https' && !localForTests) return null;
     final http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10)
@@ -511,17 +562,21 @@ class ProofFetch {
         if (uri.scheme != 'https') return task;
         return ConnectionTask.fromSocket(task.socket.then((plain) => SecureSocket.secure(plain, host: uri.host)), task.cancel);
       };
-    try {
-      final req = await http.getUrl(url).timeout(const Duration(seconds: 10));
+    Future<Map<String, dynamic>?> whole() async {
+      final req = await http.getUrl(url);
       req.followRedirects = false;
-      final res = await req.close().timeout(const Duration(seconds: 20));
+      final res = await req.close();
       if (res.statusCode != 200) return null;
       final read = <int>[];
-      await for (final piece in res.timeout(const Duration(seconds: 20))) {
+      await for (final piece in res) {
         read.addAll(piece);
         if (read.length > most) return null;
       }
       return (jsonDecode(utf8.decode(read)) as Map).cast<String, dynamic>();
+    }
+
+    try {
+      return await whole().timeout(within, onTimeout: () => null);
     } catch (_) {
       return null;
     } finally {
@@ -625,7 +680,7 @@ class ProofKeeper {
     for (final host in watcherHosts) {
       final name = host.split(':').first;
       final local = localForTests && (name == '127.0.0.1' || name == 'localhost');
-      await take(await (_fetchWith ?? (Uri u) => ProofFetch.get(u, localForTests: localForTests, most: 4 << 20))(Uri.parse('${local ? 'http' : 'https'}://$host/proofs/watch/$day')), host);
+      await take(await (_fetchWith ?? (Uri u) => ProofFetch.get(u, localForTests: localForTests, most: 4 << 20, within: const Duration(seconds: 60)))(Uri.parse('${local ? 'http' : 'https'}://$host/proofs/watch/$day')), host);
     }
     if (missing > 0 && now.isBefore(end.add(waitFor))) return null;
     final watchers = got.values.toList()..sort((a, b) => a.watcher.compareTo(b.watcher));
@@ -651,10 +706,8 @@ class ProofKeeper {
       'watchersRoot': Eip712.hex0x(ProofCheck.watchersRoot(watchers)),
       'watchers': [for (final w in watchers) w.toJson()],
       'payouts': {'root': Eip712.hex0x(root), 'total': total, 'rows': [for (final p in sorted) p.toJson()]},
-      'tx': null,
-      'sentAt': null,
+      'txs': <Object>[],
       'posted': false,
-      'tries': 0,
     };
     _write(day, j);
     _gathered.remove(day);
@@ -719,26 +772,73 @@ class ProofKeeper {
           _write(day, j);
           continue;
         }
-        final tx = j['tx'] as String?;
-        if (tx != null) {
-          final r = await receipt(tx);
-          final sentAt = j['sentAt'] as int? ?? 0;
-          if (r == null && _now().millisecondsSinceEpoch - sentAt < const Duration(minutes: 10).inMilliseconds) return;
-          if (r == 1) return; // read back from the chain next time
+        // Sent before: posted where any of its sends went through (a receipt is the chain's word; a read of the root
+        // may come from an RPC behind the others, and a day that paid nothing has no root to read). Only a send that
+        // reverted counts against the day.
+        final txs = [for (final t in (j['txs'] as List? ?? const [])) if (t is Map) t.cast<String, Object?>()];
+        var waiting = false;
+        for (final t in txs) {
+          if (t['r'] != null) continue;
+          final r = await receipt(t['tx'] as String);
+          if (r == 1) {
+            j['posted'] = true;
+            break;
+          }
+          if (r == 0) {
+            t['r'] = 0;
+          } else if (_now().millisecondsSinceEpoch - (t['at'] as int? ?? 0) < const Duration(minutes: 10).inMilliseconds) {
+            waiting = true;
+          }
         }
-        if ((j['tries'] as int? ?? 0) >= 5) {
-          j['gaveUp'] = true;
+        j['txs'] = txs;
+        if (j['posted'] == true) {
           _write(day, j);
-          say?.call('proofs: posting $day failed five times');
           continue;
         }
-        final watchers = [for (final w in j['watchers'] as List) ?ProofCheck.watcherDay(w, n, domain)];
+        if (waiting) {
+          _write(day, j);
+          return;
+        }
+        final reverted = txs.where((t) => t['r'] == 0).length;
+        if (reverted >= 5) {
+          j['gaveUp'] = true;
+          _write(day, j);
+          say?.call('proofs: posting $day reverted five times');
+          continue;
+        }
+        // Gathered again against the watchers and quorum as the chain has them now: one removed since (a key found
+        // taken) is left out, and named in the day as dropped. Where too few are left for a day that paid, the day
+        // waits (the quorum may come down); it is never sent to revert.
         final p = j['payouts'] as Map;
-        final data = ProofWords.postDayCall(n, watchers, ours, (p['rows'] as List).length, p['total'] as int);
+        final total = p['total'] as int;
+        final had = [for (final w in j['watchers'] as List) ?ProofCheck.watcherDay(w, n, domain)];
+        final watchers = <WatcherDay>[];
+        final dropped = <String>[];
+        for (final w in had) {
+          final active = await read(contract, ProofWords.activeOnCall(w.watcher, n));
+          if (active == null) return;
+          active == BigInt.one ? watchers.add(w) : dropped.add(w.watcher);
+        }
+        final q = await read(contract, ProofWords.quorumCall());
+        if (q == null) return;
+        if (dropped.isNotEmpty) {
+          j['watchers'] = [for (final w in watchers) w.toJson()];
+          j['watchersRoot'] = Eip712.hex0x(ProofCheck.watchersRoot(watchers));
+          j['dropped'] = [...(j['dropped'] as List? ?? const []), ...dropped];
+          say?.call('proofs: $day leaves out ${dropped.join(', ')}, no longer watchers');
+        }
+        if (total > 0 && BigInt.from(watchers.length) < q) {
+          final why = '${watchers.length} watchers left for $day, fewer than the quorum of $q';
+          if (j['blocked'] != why) say?.call('proofs: $why; it waits');
+          j['blocked'] = why;
+          _write(day, j);
+          return;
+        }
+        j.remove('blocked');
+        final data = ProofWords.postDayCall(n, watchers, ours, (p['rows'] as List).length, total);
         final sent = await payer.send(contract, data, gasFor(watchers.length));
-        j['tries'] = (j['tries'] as int? ?? 0) + 1;
-        j['tx'] = sent;
-        j['sentAt'] = _now().millisecondsSinceEpoch;
+        if (sent != null) txs.add({'tx': sent, 'at': _now().millisecondsSinceEpoch, 'r': null});
+        j['txs'] = txs;
         _write(day, j);
         return; // one day at a time, in order
       }

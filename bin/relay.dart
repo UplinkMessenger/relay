@@ -233,10 +233,11 @@ Future<void> _main(List<String> args) async {
   // GHOST_PROOFS_WATCH=1 on each official relay (a watcher, signing what it saw of every claimed relay each day), and
   // GHOST_PROOFS=1 with GHOST_PROOFS_WATCHERS on the relay that pays rewards (the keeper: a relay fewer than the
   // contract's quorum of watchers saw up earns nothing, and each day goes on the chain from v2's payer key). The
-  // keeper is made below, once the payer is; until then, and where it can't be, rewards are paid on this relay's
-  // count alone, as before.
+  // keeper is made below, once the payer is. Until then a day waits; where it can't be made, no day is paid (fail
+  // closed: GHOST_PROOFS=1 means pay only what watchers saw) and stderr says so.
   final proofsConfig = ProofsConfig.from(env);
   ProofKeeper? proofKeeper;
+  var proofsBroken = false;
   final proofsKeep = proofsConfig != null && proofsConfig.keep;
   final rewards = env['GHOST_REWARDS'] == '1'
       ? Rewards(
@@ -248,7 +249,14 @@ Future<void> _main(List<String> args) async {
           signedOnly: buckets != null || env['GHOST_REWARDS_SIGNED'] == '1',
           unpaid: {for (final n in (env['GHOST_REWARDS_UNPAID'] ?? '').split(',')) if (n.trim().isNotEmpty) n.trim()},
           personOf: handles.establishedKept,
-          seenOf: !proofsKeep ? null : (day) async => proofKeeper == null ? (seen: const <String, int>{}, quorum: 0) : proofKeeper.seenOf(day),
+          seenOf: !proofsKeep
+              ? null
+              : (day) async {
+                  if (proofKeeper != null) return proofKeeper.seenOf(day);
+                  if (!proofsBroken) return null;
+                  stderr.writeln('relay: $day paid nothing: relay proofs are on (GHOST_PROOFS=1) but their keeper could not start');
+                  return (seen: const <String, int>{}, quorum: 1 << 30);
+                },
           onClosed: !proofsKeep ? null : (day, rows) => proofKeeper?.closed(day, rows),
         )
       : null;
@@ -418,7 +426,8 @@ Future<void> _main(List<String> args) async {
   // keeps the one directory (uplink-main).
   if (proofsKeep) {
     if (payer == null || rewards == null || proofsConfig.watchers.isEmpty) {
-      stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; rewards are paid on this relay\'s count alone');
+      proofsBroken = true;
+      stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; no day is paid until it is fixed (or GHOST_PROOFS is taken out)');
     } else {
       final proofsChain = RpcChainV2(v2Config!.rpc);
       proofKeeper = ProofKeeper(
