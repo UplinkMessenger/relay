@@ -99,6 +99,12 @@ class StardustBridge {
   /// its request is checked here as every other: the HTTP status and the body.
   Future<(int, Map<String, Object?>)> Function(String asker, String what, Map<String, dynamic> j)? v2Route;
 
+  /// Tips and paid first messages (stardust_hold.dart), where the hold wallet is on: `GET /stardust/tips`,
+  /// `GET /stardust/dm-price/<id>` for anyone ([holdRead], null for another path), `POST /stardust/dm-price` and
+  /// `POST /stardust/dm` for the asker ([holdRoute]). Set by bin/relay.dart.
+  (int, Map<String, Object?>)? Function(List<String> segments, Map<String, String> query)? holdRead;
+  (int, Map<String, Object?>) Function(String asker, String what, Map<String, dynamic> j)? holdRoute;
+
   /// What the souls message would tell [id] here (handles.dart): its Stardust, locks, badges and what it owns, for
   /// `POST /stardust/souls`. Each relay counts Stardust apart, and an app on another of Uplink's relays (the nearest,
   /// since 0.13.26) asks Uplink's own for it here (Matt, 2026-12-10: "my desktop account says 50 stardust, while the
@@ -696,9 +702,17 @@ class StardustBridge {
 
     if (segments.length == 1 && r.method == 'GET') return answer(HttpStatus.ok, info());
     if (_broken) return unread(HttpStatus.serviceUnavailable, 'off');
+    if (r.method == 'GET' && segments.length > 1 && (segments[1] == 'tips' || segments[1] == 'dm-price')) {
+      if (!_room(_byAddress, Files.addressOf(r), perAddressAnHour, _now().millisecondsSinceEpoch)) return unread(HttpStatus.tooManyRequests, 'rate_limited');
+      final read = holdRead?.call(segments, r.uri.queryParameters);
+      if (read == null) return unread(HttpStatus.notFound, 'off');
+      return answer(read.$1, read.$2);
+    }
     final v2Asked = segments.length == 2 && const {'spend', 'sign', 'spent'}.contains(segments[1]);
     if (v2Asked && v2Route == null) return unread(HttpStatus.notFound, 'off');
-    if (segments.length != 2 || !(v2Asked || const {'wallet', 'withdraw', 'code', 'list', 'souls'}.contains(segments[1]))) return unread(HttpStatus.notFound, 'bad_request');
+    final holdAsked = segments.length == 2 && (segments[1] == 'dm' || segments[1] == 'dm-price');
+    if (holdAsked && holdRoute == null) return unread(HttpStatus.notFound, 'off');
+    if (segments.length != 2 || !(v2Asked || holdAsked || const {'wallet', 'withdraw', 'code', 'list', 'souls'}.contains(segments[1]))) return unread(HttpStatus.notFound, 'bad_request');
     if (r.method != 'POST') return unread(HttpStatus.methodNotAllowed, 'method');
     if (r.contentLength > most) return unread(HttpStatus.requestEntityTooLarge, 'too_large');
     final now = _now().millisecondsSinceEpoch;
@@ -764,6 +778,11 @@ class StardustBridge {
       final said = await soulsSaid?.call(asker);
       if (said == null) return refuse(HttpStatus.notFound, 'off');
       return answer(HttpStatus.ok, {...said, 'ok': true});
+    }
+    final hold = holdRoute;
+    if (holdAsked && hold != null) {
+      final (status, body) = hold(asker, segments[1], j);
+      return answer(status, body);
     }
     final route = v2Route;
     if (v2Asked && route != null) {

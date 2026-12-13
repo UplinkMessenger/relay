@@ -75,6 +75,10 @@ class StardustV2 {
   /// What pauses the token and the bridge (eth_tx.dart), where this relay holds the guardian's key.
   final List<StardustPause> guardians;
 
+  /// The hold wallet for tips and paid first messages (stardust_hold.dart), where it is on: what it paid out is checked
+  /// against the chain's logs, and GET /stardust names it.
+  HoldWatch? holdOut;
+
   /// handles.dart: say [id]'s Stardust to it again; say [what] to every device of [id] that is here.
   final void Function(String id)? tell;
   final void Function(String id, Map<String, Object?> what)? say;
@@ -432,14 +436,14 @@ class StardustV2 {
     await refresh(wallet);
     if (_balances[wallet] == null || _nonces[wallet] == null) return (error: 'try_again', answer: null);
     if (usable(id) < q.n) return (error: 'not_enough', answer: null);
-    final toWallet = q.toId == null ? null : walletOf(q.toId!);
+    final toWallet = q.toWallet?.toLowerCase() ?? (q.toId == null ? null : walletOf(q.toId!));
     final s = _Spend(
       ask: _newKey().substring(2, 34),
       who: id,
       from: wallet,
       kind: q.kind,
       n: q.n,
-      what: q.toId != null && toWallet != null ? null : Eip712.hex0x(keccak256(utf8.encode(q.what))),
+      what: toWallet != null ? null : Eip712.hex0x(keccak256(utf8.encode(q.what))),
       to: toWallet,
       toId: q.toId,
       same: q.same,
@@ -695,8 +699,16 @@ class StardustV2 {
     final address = log.address.toLowerCase(), topic = log.topics.first.toLowerCase();
     if (_alarmed.contains(log.key)) return true;
     if (address == config.token && topic == transferTopic && log.topics.length == 3) {
-      _touch(_addressOf(log.topics[1]));
-      _touch(_addressOf(log.topics[2]));
+      final from = _addressOf(log.topics[1]), to = _addressOf(log.topics[2]);
+      _touch(from);
+      _touch(to);
+      // Out of the hold wallet (stardust_hold.dart): only what it paid on itself, else Stardust stops as for a spend
+      // this relay never submitted.
+      final hold = holdOut;
+      if (hold != null && from == hold.address && !hold.paid(log.tx, to, _words(log.data, 1)?.single)) {
+        _stop(log.key, 'Stardust left the hold wallet without this relay paying it: to $to (tx ${log.tx}). v2 stopped here; pause the contracts.');
+        return false;
+      }
       return true;
     }
     if (address == config.bridge && topic == claimedTopic && log.topics.length == 3) {
@@ -738,7 +750,8 @@ class StardustV2 {
     _touch(s.from);
     if (s.to != null) _touch(s.to!);
     _save();
-    kinds.done(s.who, s.kind, s.n, s.keep, toWallet: s.to);
+    // The wallet that signed, for a kind that may give it back (a paid first message's refund).
+    kinds.done(s.who, s.kind, s.n, {...s.keep, 'fromWallet': s.from}, toWallet: s.to);
     say?.call(s.who, {'dir': 'stardust-spent', 'ask': s.ask, 'state': 'done', 'kind': s.kind, ...s.keep});
     tell?.call(s.who);
     if (s.toId != null) tell?.call(s.toId!);
@@ -814,6 +827,7 @@ class StardustV2 {
     'bridge': config.bridge,
     'spender': payer.address,
     'deep': config.deep,
+    ...?holdOut?.info(),
     if (_stopped != null || _broken) 'paused': true,
   };
 
@@ -831,16 +845,31 @@ class StardustV2 {
   static bool goodId(Object? id) => id is String && _hex32.hasMatch(id);
 }
 
+/// What the watcher asks of the hold wallet (stardust_hold.dart).
+abstract class HoldWatch {
+  String get address;
+
+  /// Whether [tx] is one of its own payments, to [to] for [amount].
+  bool paid(String tx, String to, BigInt? amount);
+
+  /// What GET /stardust says of it.
+  Map<String, Object?> info();
+}
+
 /// What one kind of spend is, as handles.dart and vpn_authority.dart answer it.
 class SpendQuote {
-  const SpendQuote({required this.kind, required this.n, required this.what, required this.says, required this.same, this.toId, this.keep = const {}}) : error = null;
-  const SpendQuote.refused(String this.error) : kind = '', n = 0, what = '', says = '', same = '', toId = null, keep = const {};
+  const SpendQuote({required this.kind, required this.n, required this.what, required this.says, required this.same, this.toId, this.toWallet, this.keep = const {}}) : error = null;
+  const SpendQuote.refused(String this.error) : kind = '', n = 0, what = '', says = '', same = '', toId = null, toWallet = null, keep = const {};
   final String? error;
   final String kind, what, says, same;
   final int n;
 
   /// A send's receiver (a hub id); null for a spend on something.
   final String? toId;
+
+  /// The wallet a send goes to where it isn't [toId]'s own: the hold wallet, for a tip or a paid first message
+  /// (stardust_hold.dart, GMFB-161), which pays it on.
+  final String? toWallet;
 
   /// What [StardustKinds.done] needs back once it is final (the item, the GB and its id, the send's id), and the app
   /// is told.
@@ -855,9 +884,12 @@ abstract class StardustKinds {
 
 /// The kinds there are, each answered by its own: `shop` and `send` by handles.dart, `vpn` by vpn_authority.dart.
 class StardustKindsOf implements StardustKinds {
-  StardustKindsOf({required this.shop, required this.shopDone, required this.send, required this.sendDone, this.vpn, this.vpnDone});
+  StardustKindsOf({required this.shop, required this.shopDone, required this.send, required this.sendDone, this.vpn, this.vpnDone, this.hold});
   final SpendQuote Function(String id, Map<String, dynamic> j) shop, send;
   final SpendQuote Function(String id, Map<String, dynamic> j)? vpn;
+
+  /// Tips and paid first messages (stardust_hold.dart, GMFB-161): `tip` and `dm`, where the hold wallet is on.
+  final StardustKinds? hold;
   final void Function(String id, int n, String item) shopDone;
   final void Function(String from, String to, int n, String sendId, {String? toWallet}) sendDone;
   final void Function(String id, int n, int gb, String vpnId)? vpnDone;
@@ -867,6 +899,7 @@ class StardustKindsOf implements StardustKinds {
     'shop' => shop(id, j),
     'send' => send(id, j),
     'vpn' => vpn?.call(id, j) ?? const SpendQuote.refused('off'),
+    'tip' || 'dm' => hold?.quote(id, j) ?? const SpendQuote.refused('off'),
     _ => const SpendQuote.refused('bad_request'),
   };
 
@@ -879,6 +912,8 @@ class StardustKindsOf implements StardustKinds {
         sendDone(id, keep['to'] as String, n, keep['id'] as String, toWallet: toWallet);
       case 'vpn':
         vpnDone?.call(id, n, keep['gb'] as int, keep['id'] as String);
+      case 'tip' || 'dm':
+        hold?.done(id, kind, n, keep, toWallet: toWallet);
     }
   }
 }

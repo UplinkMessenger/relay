@@ -1,0 +1,450 @@
+/// Tips on messages and paid first messages (GMFB-161; the app's docs/tips_and_pay_to_dm.md), on Stardust v2.
+///
+/// Matt's choices, 2026-12-12: the relay holds a stranger's Stardust until it is answered ("Relay now"), back to them
+/// after 7 days unanswered ("Refund after 7 days"), and Uplink takes 5% like CirclePass ("5% fee like CirclePass").
+///
+/// Both are a send to this relay's **hold wallet**: the person's wallet signs a `Transfer` to it, as for any send
+/// (stardust_v2.dart submits it, the payer paying the gas), and once that is final the hold wallet pays it on with an
+/// ordinary ERC-20 `transfer`, its own key paying the gas:
+///
+/// - **a tip** at once: 95% to the message's author, 5% to the treasury. Its receipt is kept a year, by a hash of the
+///   message (never its words), so a reader's app can count only tips that were paid (`GET /stardust/tips`).
+/// - **a paid first message** is held. Its receiver answering it (a reply, or accepting the request) gives it back to
+///   the wallet that paid, whole; blocking it or marking it spam gives it to the receiver, less the 5%; nothing said in
+///   [StardustHoldConfig.refundAfter], back to the payer.
+///
+/// A receiver with no wallet linked yet is paid once they link one. Every payment out is written down before it is
+/// sent and never sent twice: one with no receipt an hour on is left for a person to look at ([stuck]). The watcher
+/// in stardust_v2.dart checks each transfer out of the hold wallet against what was written down here ([paid]); any
+/// other stops Stardust as a spend this relay never made does.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'eip712.dart';
+import 'keccak.dart';
+import 'secp256k1.dart';
+import 'stardust_v2.dart';
+
+class StardustHoldConfig {
+  StardustHoldConfig({
+    required this.holdKey,
+    required String treasury,
+    this.feeBps = 500,
+    this.refundAfter = const Duration(days: 7),
+    this.tipMin = 1,
+    this.tipMax = 1000,
+    this.dmMin = 5,
+    this.dmMax = 1000,
+    this.tipsADay = 100,
+    this.tipSoulsADay = 5000,
+    this.dmsADay = 20,
+    this.transferGas = 100000,
+    this.stuckAfter = const Duration(hours: 1),
+  }) : treasury = treasury.toLowerCase();
+
+  /// The hold wallet's key (never logged or said), and where the fee goes.
+  final List<int> holdKey;
+  final String treasury;
+
+  /// Uplink's share of a tip and of a kept first message, in hundredths of a percent (CirclePass's 5%).
+  final int feeBps;
+
+  /// How long a paid first message waits for its answer before it goes back.
+  final Duration refundAfter;
+
+  /// A tip's least and most, a first message's price's least and most, whole Stardust.
+  final int tipMin, tipMax, dmMin, dmMax;
+
+  /// What one person may tip in a day (how many, how much), and how many first messages they may pay for.
+  final int tipsADay, tipSoulsADay, dmsADay;
+
+  /// The gas given an ERC-20 transfer, and how long one is waited for before it is left to a person.
+  final int transferGas;
+  final Duration stuckAfter;
+
+  late final String address = Secp256k1.addressOfScalar(holdKey);
+
+  /// From the environment: `GHOST_STARDUST_HOLD_KEY_FILE` and `GHOST_STARDUST_TREASURY`, with v2 on. Null (tips and
+  /// paid first messages off) where either is missing or bad, or the key is the payer's or the signer's: one key, one
+  /// job.
+  static StardustHoldConfig? from(Map<String, String> env, StardustV2Config? v2) {
+    if (v2 == null) return null;
+    final keyFile = (env['GHOST_STARDUST_HOLD_KEY_FILE'] ?? '').trim();
+    final treasury = (env['GHOST_STARDUST_TREASURY'] ?? '').trim();
+    if (keyFile.isEmpty || !Eip712.isAddress(treasury)) return null;
+    List<int> key;
+    try {
+      key = Eip712.unhex(File(keyFile).readAsStringSync().trim());
+      if (key.length != 32) return null;
+    } catch (_) {
+      return null;
+    }
+    final address = Secp256k1.addressOfScalar(key);
+    if (address == v2.payer || address == Secp256k1.addressOfScalar(v2.signerKey) || address == treasury.toLowerCase()) return null;
+    return StardustHoldConfig(holdKey: key, treasury: treasury);
+  }
+}
+
+class StardustHold implements StardustKinds, HoldWatch {
+  StardustHold({
+    required this.config,
+    required this.chain,
+    required this.sender,
+    required String token,
+    required this.walletOf,
+    required this.holdsAName,
+    this.usernameOf,
+    this.dataDir,
+    this.say,
+    this.tell,
+    DateTime Function()? now,
+    Random? random,
+  }) : _now = now ?? DateTime.now,
+       _random = random ?? Random.secure(),
+       token = token.toLowerCase();
+
+  final StardustHoldConfig config;
+  final StardustV2Chain chain;
+
+  /// What sends from the hold wallet (a PayerKey with [StardustHoldConfig.holdKey]).
+  final StardustSend sender;
+  final String token;
+  final String? Function(String id) walletOf;
+  final bool Function(String id) holdsAName;
+  final String? Function(String id)? usernameOf;
+  final Directory? dataDir;
+
+  /// Says [what] to every device of [id] here, and [id]'s Stardust again (handles.dart).
+  final void Function(String id, Map<String, Object?> what)? say;
+  final void Function(String id)? tell;
+
+  final DateTime Function() _now;
+  final Random _random;
+
+  static final BigInt unit = StardustV2.unit;
+  static final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
+  /// How long a tip's receipt is kept, and a first message's after it ended.
+  static const tipKept = Duration(days: 365), dmKept = Duration(days: 30);
+
+  /// The ERC-20 call that pays out.
+  static final List<int> transferSelector = keccak256(utf8.encode('transfer(address,uint256)')).sublist(0, 4);
+
+  // Kept in stardust_hold.json.
+  final List<Map<String, Object?>> _tips = [];
+  final Map<String, Map<String, Object?>> _dms = {};
+  final Map<String, Map<String, Object?>> _payouts = {};
+  final Map<String, int> _prices = {};
+  bool _loaded = false, _broken = false;
+
+  File? get _file => dataDir == null ? null : File('${dataDir!.path}/stardust_hold.json');
+
+  @override
+  String get address => config.address;
+
+  bool get on => !_broken;
+
+  void load() {
+    if (_loaded) return;
+    _loaded = true;
+    final f = _file;
+    if (f == null || !f.existsSync()) return;
+    try {
+      final j = jsonDecode(f.readAsStringSync()) as Map;
+      _tips.addAll([for (final t in j['tips'] as List? ?? const []) (t as Map).cast<String, Object?>()]);
+      (j['dms'] as Map? ?? const {}).forEach((k, v) => _dms[k as String] = (v as Map).cast<String, Object?>());
+      (j['payouts'] as Map? ?? const {}).forEach((k, v) => _payouts[k as String] = (v as Map).cast<String, Object?>());
+      (j['prices'] as Map? ?? const {}).forEach((k, v) => _prices[k as String] = (v as num).toInt());
+    } catch (e) {
+      // Paid twice or not at all are both worse than waiting: off until a person puts it right.
+      _broken = true;
+      stderr.writeln('stardust hold: stardust_hold.json could not be read ($e): tips and paid first messages are off');
+    }
+  }
+
+  void _save() {
+    final f = _file;
+    if (f == null || _broken) return;
+    final tmp = File('${f.path}.tmp');
+    tmp.writeAsStringSync(jsonEncode({'tips': _tips, 'dms': _dms, 'payouts': _payouts, 'prices': _prices}));
+    tmp.renameSync(f.path);
+  }
+
+  String _newKey() => Eip712.hex0x([for (var i = 0; i < 32; i++) _random.nextInt(256)]);
+  int get _ms => _now().millisecondsSinceEpoch;
+
+  BigInt _feeOf(BigInt amount) => amount * BigInt.from(config.feeBps) ~/ BigInt.from(10000);
+
+  // --- prices -------------------------------------------------------------------------------------------------------
+
+  /// What [id] asks of a stranger for a first message: 0 where nothing (the setting off).
+  int priceOf(String id) => _prices[id] ?? 0;
+
+  /// Sets [id]'s price: null, or the refusal's code.
+  String? setPrice(String id, Object? n) {
+    if (_broken) return 'off';
+    if (n is! int || (n != 0 && (n < config.dmMin || n > config.dmMax))) return 'amount';
+    if (!holdsAName(id)) return 'no_account';
+    if (n == 0) {
+      _prices.remove(id);
+    } else {
+      _prices[id] = n;
+    }
+    _save();
+    return null;
+  }
+
+  // --- the kinds ------------------------------------------------------------------------------------------------------
+
+  static bool _goodId(Object? id) => StardustV2.goodId(id);
+
+  int _since(int ms) => _ms - ms;
+
+  @override
+  SpendQuote quote(String from, Map<String, dynamic> j) {
+    if (_broken) return const SpendQuote.refused('off');
+    final to = j['to'], n = j['n'], id = j['id'];
+    if (to is! String || !_goodId(to) || !_goodId(id)) return const SpendQuote.refused('bad_request');
+    if (from == to) return const SpendQuote.refused('yourself');
+    if (!holdsAName(from)) return const SpendQuote.refused('no_account');
+    if (!holdsAName(to)) return const SpendQuote.refused('no_receiver');
+    if (_tips.any((t) => t['id'] == id) || _dms.containsKey(id)) return const SpendQuote.refused('id_used');
+    final name = usernameOf?.call(to);
+    if (j['kind'] == 'tip') {
+      final m = j['m'];
+      if (m is! String || !_hex64.hasMatch(m)) return const SpendQuote.refused('bad_request');
+      if (n is! int || n < config.tipMin || n > config.tipMax) return const SpendQuote.refused('amount');
+      var count = 0, souls = 0;
+      for (final t in _tips.reversed) {
+        if (_since(t['at'] as int) > Duration.millisecondsPerDay) break;
+        if (t['from'] != from) continue;
+        count++;
+        souls += t['n'] as int;
+      }
+      if (count >= config.tipsADay || souls + n > config.tipSoulsADay) return const SpendQuote.refused('daily_limit');
+      return SpendQuote(kind: 'tip', n: n, what: 'tip:$id', says: name == null ? 'A tip' : 'A tip for $name', same: 'tip:$id', toId: to, toWallet: address, keep: {'to': to, 'id': id, 'n': n, 'm': m});
+    }
+    final price = priceOf(to);
+    if (price == 0) return const SpendQuote.refused('no_price');
+    if (n is! int || n < price || n > config.dmMax) return const SpendQuote.refused('amount');
+    if (_dms.values.any((d) => d['from'] == from && d['to'] == to && d['state'] == 'held')) return const SpendQuote.refused('dm_open');
+    final today = _dms.values.where((d) => d['from'] == from && _since(d['at'] as int) < Duration.millisecondsPerDay).length;
+    if (today >= config.dmsADay) return const SpendQuote.refused('daily_limit');
+    return SpendQuote(kind: 'dm', n: n, what: 'dm:$id', says: name == null ? 'To reach someone new' : 'To reach $name', same: 'dm:$id', toId: to, toWallet: address, keep: {'to': to, 'id': id, 'n': n});
+  }
+
+  /// A tip's or a paid first message's transfer to the hold wallet is final.
+  @override
+  void done(String from, String kind, int n, Map<String, Object?> keep, {String? toWallet}) {
+    if (_broken || toWallet?.toLowerCase() != address) return;
+    final id = keep['id'] as String, to = keep['to'] as String;
+    final paidFrom = (keep['fromWallet'] as String?)?.toLowerCase();
+    final amount = BigInt.from(n) * unit;
+    if (kind == 'tip') {
+      if (_tips.any((t) => t['id'] == id)) return;
+      _tips.add({'id': id, 'from': from, 'to': to, 'n': n, 'm': keep['m'], 'at': _ms});
+      _payTo(to, amount, 'tip', id, fee: true);
+      _save();
+      final name = usernameOf?.call(from);
+      say?.call(to, {'dir': 'stardust-tip', 'id': id, 'from': from, 'n': n, 'm': keep['m'], 'by': ?name});
+      unawaited(tick());
+      return;
+    }
+    if (_dms.containsKey(id)) return;
+    _dms[id] = {'id': id, 'from': from, 'to': to, 'n': n, 'wallet': paidFrom, 'at': _ms, 'state': 'held'};
+    _save();
+    say?.call(to, {'dir': 'stardust-dm', 'id': id, 'from': from, 'n': n, 'state': 'held'});
+  }
+
+  /// Writes down what is paid out for [why] ([ref] its tip or first message): to [toId]'s wallet (or [wallet]), less
+  /// the fee to the treasury where [fee].
+  void _payTo(String? toId, BigInt amount, String why, String ref, {bool fee = false, String? wallet}) {
+    final cut = fee ? _feeOf(amount) : BigInt.zero;
+    void add(String? id, String? to, BigInt n, String kind) {
+      if (n <= BigInt.zero) return;
+      final key = _newKey();
+      _payouts[key] = {'key': key, 'toId': id, 'to': to, 'amount': n.toString(), 'why': kind, 'ref': ref, 'state': 'waiting', 'at': _ms};
+    }
+
+    add(toId, wallet, amount - cut, why);
+    add(null, config.treasury, cut, 'fee');
+  }
+
+  // --- first messages: what the receiver says -----------------------------------------------------------------------
+
+  /// A paid first message as [asker] (its payer or its receiver) may see it; null where it isn't theirs.
+  Map<String, Object?>? dmOf(String asker, String id) {
+    final d = _dms[id];
+    if (d == null || (d['from'] != asker && d['to'] != asker)) return null;
+    return {'id': id, 'from': d['from'], 'to': d['to'], 'n': d['n'], 'state': d['state'], 'at': d['at'], 'until': (d['at'] as int) + config.refundAfter.inMilliseconds};
+  }
+
+  /// [asker] answered it (gives it back) or kept it (block, spam): null, or the refusal's code.
+  String? settle(String asker, String id, {required bool keep}) {
+    if (_broken) return 'off';
+    final d = _dms[id];
+    if (d == null || d['to'] != asker) return 'bad_request';
+    if (d['state'] != 'held') return d['state'] == (keep ? 'kept' : 'refunded') ? null : 'settled';
+    _end(d, keep ? 'kept' : 'refunded');
+    return null;
+  }
+
+  void _end(Map<String, Object?> d, String state) {
+    d['state'] = state;
+    d['ended'] = _ms;
+    final amount = BigInt.from(d['n'] as int) * unit;
+    if (state == 'kept') {
+      _payTo(d['to'] as String, amount, 'kept', d['id'] as String, fee: true);
+    } else {
+      // Back to the wallet that paid, whole: where that is unknown, to the payer's wallet now.
+      _payTo(d['from'] as String, amount, 'refund', d['id'] as String, wallet: d['wallet'] as String?);
+    }
+    _save();
+    for (final who in [d['from'] as String, d['to'] as String]) {
+      say?.call(who, {'dir': 'stardust-dm', 'id': d['id'], 'from': d['from'], 'n': d['n'], 'state': state});
+    }
+    unawaited(tick());
+  }
+
+  // --- tips: what readers ask -----------------------------------------------------------------------------------------
+
+  /// The paid tips on each message hash asked (at most 50): who tipped, and how much, all told per tipper.
+  Map<String, Object?> tipsOn(List<String> hashes) {
+    final asked = {for (final h in hashes.take(50)) h.toLowerCase()}..removeWhere((h) => !_hex64.hasMatch(h));
+    final out = <String, Map<String, int>>{};
+    for (final t in _tips) {
+      final m = t['m'] as String?;
+      if (m == null || !asked.contains(m)) continue;
+      final by = out[m] ??= {};
+      by[t['from'] as String] = (by[t['from']] ?? 0) + (t['n'] as int);
+    }
+    return {
+      for (final e in out.entries) e.key: {'n': e.value.values.fold<int>(0, (a, b) => a + b), 'by': e.value},
+    };
+  }
+
+  // --- paying out -----------------------------------------------------------------------------------------------------
+
+  Future<void>? _ticking;
+
+  /// Gives back first messages whose time ran out, and sends and follows what is due.
+  Future<void> tick() => _ticking ??= _tick().whenComplete(() => _ticking = null);
+
+  Future<void> _tick() async {
+    if (_broken) return;
+    final now = _ms;
+    for (final d in _dms.values.where((d) => d['state'] == 'held' && now - (d['at'] as int) >= config.refundAfter.inMilliseconds).toList()) {
+      _end(d, 'refunded');
+    }
+    _tips.removeWhere((t) => now - (t['at'] as int) > tipKept.inMilliseconds);
+    _dms.removeWhere((_, d) => d['state'] != 'held' && now - ((d['ended'] as int?) ?? now) > dmKept.inMilliseconds);
+    for (final p in _payouts.values.where((p) => p['state'] == 'waiting').toList()) {
+      final to = (p['to'] as String?) ?? (p['toId'] == null ? null : walletOf(p['toId'] as String));
+      // No wallet yet: paid once one is linked.
+      if (to == null) continue;
+      p['to'] = to.toLowerCase();
+      p['state'] = 'sending';
+      _save();
+      final tx = await sender.send(token, [...transferSelector, ...Eip712.addressWord(to), ...Eip712.uintWord(BigInt.parse(p['amount'] as String))], config.transferGas);
+      if (tx == null) {
+        p['state'] = 'waiting';
+      } else {
+        p
+          ..['tx'] = tx.toLowerCase()
+          ..['state'] = 'sent'
+          ..['sentAt'] = _ms;
+      }
+      _save();
+    }
+    for (final p in _payouts.values.where((p) => p['state'] == 'sent').toList()) {
+      final r = await chain.receipt(p['tx'] as String);
+      if (r == 1) {
+        p['state'] = 'done';
+        if (p['toId'] != null) tell?.call(p['toId'] as String);
+      } else if (r == 0) {
+        // Reverted (the hold wallet short, or out of gas): written down afresh and sent again in a later tick.
+        p
+          ..['state'] = 'waiting'
+          ..remove('tx');
+      } else if (_ms - (p['sentAt'] as int) > config.stuckAfter.inMilliseconds) {
+        // Never sent again by itself: it might still land, and then it would be paid twice.
+        p['state'] = 'stuck';
+        stderr.writeln('stardust hold: a payment of ${p['amount']} (tx ${p['tx']}) has no receipt after ${config.stuckAfter.inMinutes} minutes: look at it by hand');
+      }
+      _save();
+    }
+    _payouts.removeWhere((_, p) => p['state'] == 'done' && now - (p['at'] as int) > dmKept.inMilliseconds);
+  }
+
+  /// Payments written down and not yet final, and those left for a person.
+  int get owed => _payouts.values.where((p) => p['state'] != 'done' && p['state'] != 'stuck').length;
+  int get stuck => _payouts.values.where((p) => p['state'] == 'stuck').length;
+
+  @override
+  bool paid(String tx, String to, BigInt? amount) {
+    final t = tx.toLowerCase();
+    return _payouts.values.any((p) => p['tx'] == t && p['to'] == to.toLowerCase() && p['amount'] == amount?.toString());
+  }
+
+  @override
+  Map<String, Object?> info() => {
+    'hold': {
+      'wallet': address,
+      'treasury': config.treasury,
+      'feeBps': config.feeBps,
+      'refundDays': config.refundAfter.inDays,
+      'tip': [config.tipMin, config.tipMax],
+      'dm': [config.dmMin, config.dmMax],
+      if (_broken) 'off': true,
+    },
+  };
+
+  /// What each refusal says, by its code (beside stardust_v2.dart's).
+  static const words = {
+    'no_price': 'They don\'t take paid first messages.',
+    'dm_open': 'Your first message to them is still waiting for an answer.',
+    'settled': 'That was answered already.',
+  };
+
+  // --- the routes -------------------------------------------------------------------------------------------------
+
+  /// `GET /stardust/tips?m=…` and `GET /stardust/dm-price/<id>`: for anyone. Null where it isn't one of them.
+  (int, Map<String, Object?>)? read(List<String> segments, Map<String, String> query) {
+    if (segments.length == 2 && segments[1] == 'tips') {
+      final m = (query['m'] ?? '').split(',').where((h) => h.isNotEmpty).toList();
+      if (m.isEmpty || m.length > 50) return (HttpStatus.badRequest, {'ok': false, 'error': 'bad_request'});
+      return (HttpStatus.ok, {'ok': true, 'tips': tipsOn(m)});
+    }
+    if (segments.length == 3 && segments[1] == 'dm-price') {
+      if (!_goodId(segments[2])) return (HttpStatus.badRequest, {'ok': false, 'error': 'bad_request'});
+      return (HttpStatus.ok, {'ok': true, 'n': priceOf(segments[2])});
+    }
+    return null;
+  }
+
+  /// `POST /stardust/dm-price {n}` and `POST /stardust/dm {op: look|answer|keep, id}`, for [asker] (checked by
+  /// stardust_bridge.dart as every POST is).
+  (int, Map<String, Object?>) route(String asker, String what, Map<String, dynamic> j) {
+    (int, Map<String, Object?>) no(int status, String code) => (status, {'ok': false, 'error': code, 'message': words[code] ?? StardustV2.words[code] ?? code});
+    if (what == 'dm-price') {
+      final e = setPrice(asker, j['n']);
+      return e == null ? (HttpStatus.ok, {'ok': true, 'n': priceOf(asker)}) : no(e == 'off' ? HttpStatus.serviceUnavailable : HttpStatus.badRequest, e);
+    }
+    final id = j['id'], op = j['op'];
+    if (!_goodId(id)) return no(HttpStatus.badRequest, 'bad_request');
+    switch (op) {
+      case 'look':
+        final d = dmOf(asker, id as String);
+        return d == null ? no(HttpStatus.notFound, 'bad_request') : (HttpStatus.ok, {'ok': true, ...d});
+      case 'answer' || 'keep':
+        final e = settle(asker, id as String, keep: op == 'keep');
+        return e == null ? (HttpStatus.ok, {'ok': true, ...dmOf(asker, id)!}) : no(e == 'off' ? HttpStatus.serviceUnavailable : HttpStatus.conflict, e);
+      default:
+        return no(HttpStatus.badRequest, 'bad_request');
+    }
+  }
+}
