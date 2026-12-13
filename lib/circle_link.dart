@@ -120,6 +120,11 @@ class CircleGrantsFile {
   /// The grants as last read: each the shape of one ([CircleGrant.shape]), at most [most].
   List<Map<String, Object?>> get grants => _grants;
 
+  /// The keeper's card (storage_pay.dart's KeeperCard: who is paid for the storage it gives), as last read; null where
+  /// the file has none. Only its shape is looked at here: the relay it is shown to checks its signature.
+  Map<String, Object?>? get keeper => _keeper;
+  Map<String, Object?>? _keeper;
+
   /// Reads the file where it changed since last read: true where what it holds changed.
   bool reload({int most = 32}) {
     DateTime? at;
@@ -128,11 +133,14 @@ class CircleGrantsFile {
     } catch (_) {}
     if (at == _seen) return false;
     _seen = at;
-    final before = jsonEncode(_grants);
+    final before = jsonEncode([_grants, _keeper]);
     var read = <Map<String, Object?>>[];
+    Map<String, Object?>? keeper;
     if (at != null) {
       try {
         final j = jsonDecode(file.readAsStringSync());
+        final k = j is Map ? j['keeper'] : null;
+        if (k is Map && k['t'] == 'relay-keeper' && jsonEncode(k).length <= 1024) keeper = {for (final e in k.entries) if (e.key is String) e.key as String: e.value};
         final list = j is Map ? j['grants'] : j;
         if (list is List) {
           for (final g in list) {
@@ -145,6 +153,7 @@ class CircleGrantsFile {
       }
     }
     _grants = read;
-    return jsonEncode(read) != before;
+    _keeper = read.isEmpty ? null : keeper;
+    return jsonEncode([_grants, _keeper]) != before;
   }
 }

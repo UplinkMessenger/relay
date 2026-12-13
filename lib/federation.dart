@@ -820,8 +820,10 @@ class Federation {
         if (!link.grantsSaid.take(_now(), const Duration(minutes: 1), grantsAMinute)) return;
         link.used = _now();
         final shown = m['grants'];
+        final card = m['keeper'];
         unawaited(_ownersOf(_grantRooms(link.id, shown)).then((owners) {
           if (link.socket.isOpen && _links.contains(link)) _setGrants(link, _goodGrants(link.id, shown, owners, other: link));
+          if (card is Map && link.grants.isNotEmpty && _links.contains(link)) onKeeper?.call(link.id, card);
         }));
       case 'withdrawn' when link.circleStays:
         final room = m['room'];
@@ -832,7 +834,7 @@ class Federation {
           _say('a grant was withdrawn: no longer shown');
           // Every relay it stays with is shown what is left, so none keeps it on the one it was withdrawn at.
           for (final l in _links) {
-            if (l.outbound && l.circleStays && l.socket.isOpen) _tell(l, {'t': 'grants', 'grants': _ownGrants});
+            if (l.outbound && l.circleStays && l.socket.isOpen) _tell(l, _grantsFrame);
           }
         }
       case 'chunk-ans' when link.circle:
@@ -928,6 +930,14 @@ class Federation {
   /// On a circle relay: the room hashes of the circles it shows a grant for now, what its [circleStore] keeps shares
   /// for.
   Iterable<String> get ownGrantRooms => {for (final g in _ownGrants) if (g['room'] is String) g['room'] as String};
+
+  /// What a circle relay says on its links when its grants change: the grants, and its keeper's card where it has one
+  /// (storage_pay.dart: who is paid for the storage it gives).
+  Map<String, Object?> get _grantsFrame => {'t': 'grants', 'grants': _ownGrants, 'keeper': ?_grantsFile?.keeper};
+
+  /// On an official relay: told a circle relay's keeper card as its link shows it, in its hello and with its grants
+  /// (storage_pay.dart checks it). Only of a link that stands as a circle relay's.
+  void Function(String relay, Map card)? onKeeper;
 
   /// The grants this circle relay shows, those withdrawn left out.
   List<Map<String, Object?>> get _ownGrants => [for (final g in _grantsFile?.grants ?? const <Map<String, Object?>>[]) if (!_ownWithdrawn.contains(g['room'])) g];
@@ -1191,7 +1201,7 @@ class Federation {
     for (final link in _links.toList()) {
       if (!link.outbound || !link.socket.isOpen) continue;
       if (link.circleStays) {
-        _tell(link, {'t': 'grants', 'grants': _ownGrants});
+        _tell(link, _grantsFrame);
       } else if (_circle && config.publicHub.isEmpty && (link.isVia || _kept(link))) {
         // Linked before it had a grant: dialled again, now showing them.
         link.socket.close(1000, 'grants');
@@ -2699,7 +2709,7 @@ class Federation {
       // Sharing with everyone: asked of every relay it stays or keeps linked to (the official relays).
       final public = _sharesPublic && (url == config.via || config.keep.contains(url));
       try {
-        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (public) 'public': true}));
+        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (grants != null) 'keeper': ?_grantsFile?.keeper, if (public) 'public': true}));
       } catch (_) {}
       return;
     }
@@ -2723,7 +2733,7 @@ class Federation {
     if (_sharesPublic && askedOf) _heardPublic(made, m);
     _links.add(made);
     // Grants that did not fit in the hello follow it.
-    if (made.circleStays && hello.grantsSent < _ownGrants.length) _tell(made, {'t': 'grants', 'grants': _ownGrants});
+    if (made.circleStays && hello.grantsSent < _ownGrants.length) _tell(made, _grantsFrame);
     peer
       ..dialling = false
       ..failures = 0
@@ -2944,6 +2954,8 @@ class Federation {
         _lost(old);
       }
       _setGrants(link, grants);
+      final card = hello['keeper'];
+      if (card is Map) onKeeper?.call(theirs, card);
     }
     _links.add(link);
     end.link = link;

@@ -6,6 +6,7 @@ import 'bounty.dart';
 import 'feedback.dart';
 import 'files.dart';
 import 'rewards.dart';
+import 'storage_pay.dart';
 import 'stardust_bridge.dart';
 import 'shares.dart';
 import 'hub.dart';
@@ -36,7 +37,7 @@ import 'ws_door.dart';
 /// - A channel is removed when either end says so (unpairing), or after ninety days unused. One made for pairing
 ///   (`temp`) lives ten minutes at most, goes as soon as both ends have left it, and is never written to disk.
 class Relay {
-  Relay({this.dataDir, DateTime Function()? now, this.verbose = false, this.hub, this.files, this.shares, this.rewards, this.rewardCard, this.stardust, this.feedback, this.market, this.bounty, this.souls, this.peek, this.usage, this.chain, this.hop, this.web, this.appOrigin, this.vpn, this.onLoaded, WireBudget? wire})
+  Relay({this.dataDir, DateTime Function()? now, this.verbose = false, this.hub, this.files, this.shares, this.rewards, this.rewardCard, this.stardust, this.feedback, this.market, this.bounty, this.souls, this.peek, this.usage, this.chain, this.hop, this.web, this.appOrigin, this.vpn, this.storagePay, this.onLoaded, WireBudget? wire})
       : _now = now ?? DateTime.now,
         wire = wire ?? hub?.wire ?? WireBudget.shared;
 
@@ -84,6 +85,10 @@ class Relay {
 
   /// Stardust for running a relay (rewards.dart): `/rewards` on the relay that keeps Stardust; none where null.
   final Rewards? rewards;
+
+  /// Stardust for the storage circle relays give (storage_pay.dart): `/rewards/storage` on the relay that keeps
+  /// Stardust; none where null.
+  final StoragePay? storagePay;
 
   /// Who keeps this relay, for [Rewards] on another (`GET /reward`); none where null.
   final RewardCard? rewardCard;
@@ -172,6 +177,7 @@ class Relay {
     await files?.start();
     await shares?.start();
     await rewards?.start();
+    await storagePay?.start();
     stardust?.start();
     await market?.start();
     _sweeper = Timer.periodic(const Duration(minutes: 1), (_) => sweep());
@@ -185,6 +191,7 @@ class Relay {
     hub?.stop();
     files?.stop();
     rewards?.stop();
+    storagePay?.stop();
     stardust?.stop();
     await market?.stop();
     _save();
@@ -297,6 +304,7 @@ class Relay {
     if (!upgrade && segments.isNotEmpty && segments.first == 'share' && shares != null) return shares!.handle(request, segments);
     // Stardust for running a relay (rewards.dart): who keeps this one, and the rewards where they are paid.
     if (!upgrade && segments.length == 1 && segments.first == 'reward' && rewardCard != null) return rewardCard!.handle(request);
+    if (!upgrade && segments.length == 2 && segments.first == 'rewards' && segments[1] == 'storage' && storagePay != null) return storagePay!.handle(request);
     if (!upgrade && segments.isNotEmpty && segments.first == 'rewards' && rewards != null) return rewards!.handle(request, segments);
     // Stardust to the chain and back (stardust_bridge.dart).
     if (!upgrade && segments.isNotEmpty && segments.first == 'stardust' && stardust != null) return stardust!.handle(request, segments);
