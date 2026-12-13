@@ -36,6 +36,7 @@ import 'package:ghost_relay/souls_send.dart';
 import 'package:ghost_relay/eth_tx.dart';
 import 'package:ghost_relay/stardust_bridge.dart';
 import 'package:ghost_relay/stardust_buckets.dart';
+import 'package:ghost_relay/stardust_hold.dart';
 import 'package:ghost_relay/stardust_v2.dart';
 import 'package:ghost_relay/turn.dart';
 import 'package:ghost_relay/vpn_authority.dart';
@@ -393,6 +394,26 @@ Future<void> _main(List<String> args) async {
   // an account's kept Stardust moves to its wallet the moment it links one. Withdrawing and depositing stop.
   final v2Config = StardustV2Config.from(env, stardustConfig);
   final payer = v2Config == null ? null : PayerKey(chainId: v2Config.chainId, rpc: v2Config.rpc, key: v2Config.payerKey);
+  // Tips on messages and paid first messages (stardust_hold.dart, GMFB-161), with v2 on and GHOST_STARDUST_HOLD_KEY_FILE
+  // and GHOST_STARDUST_TREASURY set: the hold wallet's own key pays on what it holds, and needs the chain's coin for gas.
+  final holdConfig = StardustHoldConfig.from(env, v2Config);
+  // Stardust v2, once made below: the hold pays nothing out while it is stopped.
+  StardustV2? v2Made;
+  final hold = stardust == null || v2Config == null || holdConfig == null
+      ? null
+      : (StardustHold(
+          config: holdConfig,
+          chain: RpcChainV2(v2Config.rpc),
+          sender: PayerKey(chainId: v2Config.chainId, rpc: v2Config.rpc, key: holdConfig.holdKey, maxGwei: ChainFees.maxGweiFrom(env)),
+          token: v2Config.token,
+          walletOf: stardust.walletOf,
+          holdsAName: handles.holdsAName,
+          usernameOf: handles.usernameOf,
+          dataDir: data,
+          say: handles.sayTo,
+          tell: handles.tellSouls,
+          paused: () => v2Made?.stopped != null,
+        )..load());
   final v2 = stardust == null || v2Config == null
       ? null
       : StardustV2(
@@ -407,6 +428,7 @@ Future<void> _main(List<String> args) async {
             sendDone: handles.sendDone,
             vpn: vpn?.stardustQuote,
             vpnDone: vpn == null ? null : (id, n, gb, vpnId) => vpn.stardustBought(id, n, gb, vpnId),
+            hold: hold,
           ),
           dataDir: data,
           alarm: (words) => stderr.writeln('STARDUST ALARM: $words'),
@@ -422,6 +444,15 @@ Future<void> _main(List<String> args) async {
       ..onLinked = ((id, wallet) => v2.linked(id, wallet, plan: handles.planMove, clear: handles.clearForMove))
       ..v2Info = v2.info
       ..v2Route = v2.route;
+    if (hold != null) {
+      v2Made = v2;
+      v2.holdOut = hold;
+      stardust
+        ..holdRead = hold.read
+        ..holdRoute = hold.route;
+      Timer.periodic(const Duration(seconds: 10), (_) => unawaited(hold.tick()));
+      stdout.writeln('relay: tips and paid first messages on (hold wallet ${hold.address})');
+    }
     vpn?.chainOnly = true;
     hub.onSettled.add(v2.moved);
   }

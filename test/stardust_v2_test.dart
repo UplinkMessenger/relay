@@ -25,7 +25,7 @@ class FakeChain implements StardustV2Chain, StardustSend {
   final Map<String, BigInt> balances = {}, nonces = {};
   final Set<String> used = {};
   final Map<String, int> receipts = {};
-  final List<(String, String, List<int>)> _pool = [];
+  final List<(String, String, List<int>, String)> _pool = [];
   final List<String> sent = [];
   bool refuseSends = false, pausedV1 = false;
   int _tx = 0;
@@ -47,10 +47,13 @@ class FakeChain implements StardustV2Chain, StardustSend {
       _logs.add(ChainLog(tx: tx, index: _logs.length, block: block, address: at, topics: topics, data: data));
 
   @override
-  Future<String?> send(String to, List<int> data, int gas) async {
+  Future<String?> send(String to, List<int> data, int gas) => sendAs(address, to, data);
+
+  /// A transaction from another key than the payer's (the hold wallet's, stardust_hold_test.dart).
+  Future<String?> sendAs(String from, String to, List<int> data, {String? hash}) async {
     if (refuseSends) return null;
-    final tx = Eip712.hex0x(keccak256(utf8.encode('tx${_tx++}')));
-    _pool.add((tx, to.toLowerCase(), data));
+    final tx = hash ?? Eip712.hex0x(keccak256(utf8.encode('tx${_tx++}')));
+    _pool.add((tx, to.toLowerCase(), data, from.toLowerCase()));
     sent.add(tx);
     return tx;
   }
@@ -58,8 +61,8 @@ class FakeChain implements StardustV2Chain, StardustSend {
   /// Takes every transaction sent into a new block.
   void mine() {
     block++;
-    for (final (tx, to, d) in _pool) {
-      receipts[tx] = _run(tx, to, d) ? 1 : 0;
+    for (final (tx, to, d, from) in _pool) {
+      receipts[tx] = _run(tx, to, d, from) ? 1 : 0;
     }
     _pool.clear();
   }
@@ -67,8 +70,17 @@ class FakeChain implements StardustV2Chain, StardustSend {
   /// [n] empty blocks.
   void deepen([int n = 3]) => block += n;
 
-  bool _run(String tx, String to, List<int> d) {
+  bool _run(String tx, String to, List<int> d, String sender) {
     final sel = Eip712.hex0x(d.sublist(0, 4));
+    // An ERC-20 transfer, from whoever sent it.
+    if (to == token && sel == Eip712.hex0x(Abi.selector('transfer(address,uint256)'))) {
+      final dest = _addr(d, 0), amount = _num(d, 1);
+      if ((balances[sender] ?? BigInt.zero) < amount) return false;
+      balances[sender] = balances[sender]! - amount;
+      balances[dest] = (balances[dest] ?? BigInt.zero) + amount;
+      log(token, [StardustV2.transferTopic, topicOf(sender), topicOf(dest)], data([amount]), tx);
+      return true;
+    }
     if (to == bridge && sel == Eip712.hex0x(Abi.selector(Abi.claim))) {
       final v = Voucher(to: _addr(d, 0), amount: _num(d, 1), id: Eip712.unhex(_word(d, 2)), deadline: _num(d, 3).toInt());
       final sig = _bytesAt(d, 4);
@@ -79,7 +91,7 @@ class FakeChain implements StardustV2Chain, StardustSend {
       log(token, [StardustV2.transferTopic, topicOf('0x${'0' * 40}'), topicOf(v.to)], data([v.amount]), tx);
       return true;
     }
-    if (to != token) return false;
+    if (to != token || sender != address) return false;
     final spend = sel == Eip712.hex0x(Abi.selector(Abi.spendWithSig));
     final from = _addr(d, 0);
     final amount = spend ? _num(d, 1) : _num(d, 2);
