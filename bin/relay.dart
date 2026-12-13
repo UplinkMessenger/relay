@@ -14,6 +14,8 @@ import 'package:ghost_relay/feedback.dart';
 import 'package:ghost_relay/files.dart';
 import 'package:ghost_relay/relay_proofs.dart';
 import 'package:ghost_relay/rewards.dart';
+import 'package:ghost_relay/storage_pay.dart';
+import 'package:ghost_relay/sha256.dart' show hexOf, sha256;
 import 'package:ghost_relay/shares.dart';
 import 'package:ghost_relay/handles.dart';
 import 'package:ghost_relay/pushes.dart';
@@ -285,6 +287,36 @@ Future<void> _main(List<String> args) async {
   }
   // A keeper who moved to new keys: their claimed relays go to the new id once the move's window closes.
   if (rewards != null) hub.onSettled.add(rewards.moveKeeper);
+  // Stardust for the storage circle relays give their circles (storage_pay.dart; the app's docs/circle_storage_pay.md;
+  // Matt, 2026-12-12: "A: Uplink's pool"). GHOST_STORAGE_PAY=1 on the relay that keeps Stardust and links circle relays
+  // (GHOST_FED_CIRCLES=on): counted from this relay's own Files index every hour, a chunk of each relay checked, paid
+  // once a day out of GHOST_STARDUST_STORAGE_POOL (2,000 unless it says), held 30 days where the buckets are on, to the
+  // keeper each relay's card names. Off by default.
+  final storagePoolSaid = int.tryParse((env['GHOST_STARDUST_STORAGE_POOL'] ?? '').trim());
+  final circleLink = federation != null && fedConfig.circles ? federation.circleLink : null;
+  // Only with the buckets on (review of 2026-12-13, L2): every day's pay is held 30 days and can be taken back, never
+  // given at once.
+  if (env['GHOST_STORAGE_PAY'] == '1' && (circleLink == null || buckets == null)) stderr.writeln('GHOST_STORAGE_PAY=1 needs GHOST_FED_CIRCLES=on and the Stardust buckets: storage pay is off.');
+  final storagePay = env['GHOST_STORAGE_PAY'] == '1' && circleLink != null && buckets != null
+      ? StoragePay(
+          dataDir: data,
+          chunks: files.eachPlacedChunk,
+          check: (relay, room, hash) async {
+            final (status, bytes) = await circleLink.get(relay, room, hash);
+            return status == ChunkStatus.ok && bytes != null && hexOf(sha256(bytes)) == hash;
+          },
+          linked: (r) => federation!.linkedWith(r),
+          earn: (to, n, why, ref) => handles.earn(to, n, why, hold: const Duration(days: 30), ref: ref),
+          fetchedSince: files.fetchedSince,
+          pool: storagePoolSaid != null && storagePoolSaid > 0 ? storagePoolSaid : StoragePay.defaultPool,
+          unpaid: {for (final n in (env['GHOST_REWARDS_UNPAID'] ?? '').split(',')) if (n.trim().isNotEmpty) n.trim()},
+          personOf: handles.establishedKept,
+        )
+      : null;
+  if (storagePay != null) {
+    federation!.onKeeper = storagePay.keeper;
+    files.avoidPlacing = () => storagePay.avoid;
+  }
   // A keeper's relay answers /reward signed by its federation key, over the asker's number (rewards.dart).
   final rewardCard = RewardCard.from(env, federation == null ? null : () => federation.id, sign: federation?.signReward, key: federation == null ? null : () => federation.key);
   // Stardust for inviting (invite_rewards.dart): GHOST_STARDUST_INVITES=1, with the buckets on. Paid bound, on
@@ -522,7 +554,7 @@ Future<void> _main(List<String> args) async {
     }
   }
 
-  final relay = Relay(onLoaded: bucketsOn, dataDir: data, verbose: verbose, hub: hub, files: files, shares: Shares(dir: Directory('${data.path}/shares'), files: files), rewards: rewards, rewardCard: rewardCard, proofs: proofWatcher == null && proofKeeper == null ? null : Proofs(watcher: proofWatcher, keeper: proofKeeper), stardust: stardust, feedback: feedback, market: market, bounty: Bounty(key: Bounty.keyFrom(env), give: handles.giveBounty), souls: SoulsSend(send: handles.sendSouls, receiptOf: handles.soulsReceipt, soulsOf: handles.soulsOf), peek: Peek(), usage: usage, chain: chain, hop: hop, web: web, appOrigin: appOrigin, vpn: vpn);
+  final relay = Relay(onLoaded: bucketsOn, dataDir: data, verbose: verbose, hub: hub, files: files, shares: Shares(dir: Directory('${data.path}/shares'), files: files), rewards: rewards, storagePay: storagePay, rewardCard: rewardCard, proofs: proofWatcher == null && proofKeeper == null ? null : Proofs(watcher: proofWatcher, keeper: proofKeeper), stardust: stardust, feedback: feedback, market: market, bounty: Bounty(key: Bounty.keyFrom(env), give: handles.giveBounty), souls: SoulsSend(send: handles.sendSouls, receiptOf: handles.soulsReceipt, soulsOf: handles.soulsOf), peek: Peek(), usage: usage, chain: chain, hop: hop, web: web, appOrigin: appOrigin, vpn: vpn);
   final got = await relay.start(host: host, port: port);
   proofWatcher?.start();
   if (proofWatcher != null) stdout.writeln('relay: a relay-proofs watcher, signing as ${proofWatcher.address}${proofKeeper != null ? ', and their keeper' : ''}');

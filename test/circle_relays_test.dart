@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ghost_relay/circle_relays.dart';
 import 'package:ghost_relay/files.dart';
+import 'package:ghost_relay/storage_pay.dart' show PlacedChunk;
 import 'package:ghost_relay/hub.dart';
 import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
@@ -214,6 +215,30 @@ void main() {
     await relay.stop();
     await boot();
     expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+  });
+
+  test('the index is walked chunk by chunk for the storage pay, and a relay it avoids is given no new file', () async {
+    mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    mem.relay('ben', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    mem.relay('cal', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await boot();
+    await open();
+    final data = bytes(2 * Files.chunkBytes + 10);
+    final id = await upload(data);
+    final seen = <PlacedChunk>[];
+    files.eachPlacedChunk(seen.add);
+    expect(seen.map((c) => c.bytes), [Files.chunkBytes, Files.chunkBytes, 10]);
+    expect(seen.every((c) => c.room == circle && c.by == owner.id && c.relays.length == 2), isTrue);
+    // Fetched for a download: the storage pay's check of that chunk, overlapping it, proves nothing.
+    final before = DateTime.now().subtract(const Duration(seconds: 1));
+    expect(files.fetchedSince(circle, seen.first.hash, before), isFalse);
+    expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+    expect(files.fetchedSince(circle, seen.first.hash, before), isTrue);
+    files.avoidPlacing = () => {'ana', 'ben'};
+    await upload(bytes(1000));
+    final after = <PlacedChunk>[];
+    files.eachPlacedChunk(after.add);
+    expect(after.where((c) => c.bytes == 1000).single.relays, ['cal']);
   });
 
   test('a relay gone, each chunk is read from the other; both gone, 503', () async {

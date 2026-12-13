@@ -11,6 +11,7 @@ import 'hub.dart';
 import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
+import 'storage_pay.dart' show PlacedChunk;
 import 'traffic.dart';
 
 /// A Files space's store (Matt, 2026-11-17: "add full functionality for filesharing in a space when the space is
@@ -72,6 +73,26 @@ class Files {
 
   /// The most of one file each chunk placed on a circle relay holds.
   static const chunkBytes = 1 << 20;
+
+  /// Circle relays no new file is placed on (storage_pay.dart's [StoragePay.avoid]: those that kept failing its
+  /// checks). What they hold already stays, and is read back as ever. Set once the pay starts; none where null.
+  Set<String> Function()? avoidPlacing;
+
+  /// Each chunk placed on circle relays, as the index has it (storage_pay.dart counts them): the circle's room hash, the
+  /// chunk's hash and length, the device that wrote its file, and where it is held.
+  void eachPlacedChunk(void Function(PlacedChunk c) each) {
+    for (final s in _spaces.values) {
+      final room = s.circle;
+      if (s.removed || room == null) continue;
+      for (final b in s.blobs.values) {
+        final chunks = b.chunks;
+        if (chunks == null) continue;
+        for (var i = 0; i < chunks.length; i++) {
+          each(PlacedChunk(room: room, hash: chunks[i].hash, bytes: _chunkLength(b, i), by: b.by, relays: chunks[i].relays));
+        }
+      }
+    }
+  }
 
   /// How many circle relays each chunk is placed on, where there are that many.
   static const copies = 2;
@@ -1181,7 +1202,9 @@ class Files {
   Future<void> _place(_Space s, _Blob b) async {
     final link = circles!, room = s.circle!;
     final left = <String, int>{};
+    final avoid = avoidPlacing?.call() ?? const <String>{};
     for (final o in _relaysOf(s)) {
+      if (avoid.contains(o.relay)) continue;
       final r = await _askRoom(o.relay, room);
       if (r.status == ChunkStatus.ok && r.over == 0 && r.left > 0) left[o.relay] = r.left;
     }
@@ -1274,9 +1297,32 @@ class Files {
     }
   }
 
+  /// When each chunk was last fetched from a circle relay, by `<room> <hash>` (ms): storage_pay.dart's check of a relay
+  /// proves nothing while the chunk asked was being fetched through here from another copy (review of 2026-12-13, M2).
+  final Map<String, int> _fetchedAt = {};
+
+  /// Whether the chunk [hash] of the circle [room] was fetched from a circle relay since [since].
+  bool fetchedSince(String room, String hash, DateTime since) => (_fetchedAt['$room $hash'] ?? 0) >= since.millisecondsSinceEpoch;
+
   /// A chunk of a placed file, from the first of [from] (else its holders) that hands back what it is named by; null
   /// where none does.
   Future<Uint8List?> _fetchChunk(_Space s, _Chunk c, [List<String>? from]) async {
+    final room = s.circle;
+    if (room != null) {
+      final now = _now().millisecondsSinceEpoch;
+      if (_fetchedAt.length > 8192) _fetchedAt.removeWhere((_, at) => now - at > const Duration(minutes: 5).inMilliseconds);
+      // Asked for before the answer, and again after: a check that overlaps a fetch at either end is caught.
+      _fetchedAt['$room ${c.hash}'] = now;
+      try {
+        return await _fetchChunkNow(s, c, from);
+      } finally {
+        _fetchedAt['$room ${c.hash}'] = _now().millisecondsSinceEpoch;
+      }
+    }
+    return _fetchChunkNow(s, c, from);
+  }
+
+  Future<Uint8List?> _fetchChunkNow(_Space s, _Chunk c, [List<String>? from]) async {
     final link = circles, room = s.circle;
     for (final relay in from ?? c.relays) {
       try {
