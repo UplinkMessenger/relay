@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'circle_grants.dart' show CircleGrant;
+import 'files.dart' show Files;
+import 'p256.dart';
 import 'sha256.dart';
 
 /// Stardust for the drive a circle relay gives its circles (GMFB-158; the app's docs/circle_storage_pay.md). Matt,
@@ -28,8 +30,8 @@ class StoragePay {
     required this.chunks,
     required this.check,
     required this.linked,
-    required this.give,
-    this.earn,
+    required this.earn,
+    this.fetchedSince,
     this.personOf,
     this.pool = defaultPool,
     this.unpaid = const {},
@@ -50,11 +52,14 @@ class StoragePay {
   /// Whether the relay named is linked here now.
   final bool Function(String relay) linked;
 
-  /// Gives Stardust as a bounty is given (handles.dart's giveBounty).
-  final int Function(String to, int n, String why) give;
+  /// Gives Stardust held under a ref (handles.dart's earn, held 30 days). Never paid at once: storage pay runs only
+  /// where the buckets are on (review of 2026-12-13, L2).
+  final int Function(String to, int n, String why, String ref) earn;
 
-  /// Gives Stardust held under a ref (handles.dart's earn), in place of [give], where set.
-  final int Function(String to, int n, String why, String ref)? earn;
+  /// Whether this relay's Files store fetched the chunk [hash] of [room] from a circle relay since [since] (files.dart's
+  /// fetchedSince): a check answered while it was being fetched for someone proves nothing, since the relay asked may
+  /// have got it through this one from the other copy (review of 2026-12-13, M2). None where null.
+  final bool Function(String room, String hash, DateTime since)? fetchedSince;
 
   /// Who [id] is where it is an established person, else null. Unset (a test), each id is a person of its own.
   final String? Function(String id)? personOf;
@@ -72,6 +77,9 @@ class StoragePay {
   static const countEvery = Duration(hours: 1);
   static const countsADay = 24;
 
+  /// How long a relay has to hand back the chunk it is asked for: a megabyte, over a link it keeps open.
+  static const checkWithin = Duration(seconds: 15);
+
   /// Stardust for a GB held a whole day; the most one keeper is paid in a day.
   static const rate = 1, mostADay = 200;
   static const gb = 1 << 30;
@@ -85,6 +93,9 @@ class StoragePay {
   static const keeperShare = [1.0, 0.5, 0.25, 0.125, 0.0625];
 
   final Map<String, _Kept> _relays = {};
+
+  /// Signed asks seen lately, so none is answered twice.
+  final Map<String, int> _replays = {};
   String _dayNow = '';
   Timer? _timer;
   Future<void>? _counting;
@@ -129,6 +140,12 @@ class StoragePay {
     if (to == null) return;
     final r = _relays[relay] ??= _Kept(relay);
     if (r.to == to) return;
+    // A new keeper starts the day from nothing (review of 2026-12-13, M1): what was counted was counted against the
+    // keeper before, whose own files were left out, not this one's.
+    if (r.to != null) {
+      r.held.clear();
+      r.counts = 0;
+    }
     r.to = to;
     _save();
   }
@@ -150,7 +167,7 @@ class StoragePay {
   void roll() {
     final today = _day(_now());
     if (_dayNow == today) return;
-    if (_dayNow.isNotEmpty) _close();
+    if (_dayNow.isNotEmpty) return _close();
     _dayNow = today;
     _save();
   }
@@ -167,16 +184,19 @@ class StoragePay {
     final hour = <String, Map<String, int>>{};
     final sample = <String, (String, String)>{};
     final seen = <String, int>{};
+    // A circle relay keeps a chunk once by its room and hash (circle_relays.dart's CircleStore), however many files
+    // hold it: so it is counted once for each keeper, whichever file, writer or relay of theirs it comes from (review
+    // of 2026-12-13, H1: a file of zeros, or one file put up many times, counted in full on a megabyte of disk).
+    final counted = <String>{};
     chunks((c) {
       final writer = writers.putIfAbsent(c.by, () => _person(c.by));
-      final credited = <String>{};
       for (final relay in c.relays) {
         if (relay.isEmpty) continue;
         // One of each relay's chunks at random, whatever it counts for: what the check asks it for.
         final n = seen[relay] = (seen[relay] ?? 0) + 1;
         if (_random.nextInt(n) == 0) sample[relay] = (c.room, c.hash);
         final keeper = keeperPerson(relay);
-        if (keeper == null || writer == null || writer == keeper || !credited.add(keeper)) continue;
+        if (keeper == null || writer == null || writer == keeper || !counted.add('$keeper ${c.room} ${c.hash}')) continue;
         final mine = hour[relay] ??= {};
         final tag = _tag(writer);
         mine[tag] = (mine[tag] ?? 0) + c.bytes;
@@ -185,18 +205,26 @@ class StoragePay {
     for (final relay in {...sample.keys, ...hour.keys}) {
       if (!linked(relay)) continue;
       final r = _relays[relay] ??= _Kept(relay);
+      final s = sample[relay];
+      if (s != null) {
+        r.checks++;
+        final since = _now().subtract(const Duration(seconds: 1));
+        var ok = false;
+        try {
+          ok = await check(relay, s.$1, s.$2).timeout(checkWithin, onTimeout: () => false);
+        } catch (_) {}
+        if (!ok) {
+          r.missed++;
+        } else if (fetchedSince?.call(s.$1, s.$2, since) == true) {
+          // Fetched through here from another copy while it was asked: the hour isn't counted, nor held against it.
+          r.unproved++;
+          continue;
+        }
+      }
       for (final e in (hour[relay] ?? const <String, int>{}).entries) {
         r.held[e.key] = (r.held[e.key] ?? 0) + min(perWriterMost, e.value);
       }
       r.counts++;
-      final s = sample[relay];
-      if (s == null) continue;
-      r.checks++;
-      var ok = false;
-      try {
-        ok = await check(relay, s.$1, s.$2).timeout(const Duration(seconds: 30), onTimeout: () => false);
-      } catch (_) {}
-      if (!ok) r.missed++;
     }
     _save();
   }
@@ -204,8 +232,11 @@ class StoragePay {
   /// What [r]'s day weighs, before the keeper's halves and the pool: [rate] a GB-day of what counted, where it passed
   /// every check, had [minPeople] writers, and has a keeper who is a person.
   int _due(_Kept r) {
-    if (r.missed > 0 || unpaid.contains(r.relay) || r.to == null || _person(r.to!) == null) return 0;
-    final counted = r.held.values.where((b) => b > 0);
+    final keeper = r.to == null ? null : _person(r.to!);
+    if (r.missed > 0 || unpaid.contains(r.relay) || keeper == null) return 0;
+    // The keeper's own files never count, whoever they were when counted (M1).
+    final mine = _tag(keeper);
+    final counted = [for (final e in r.held.entries) if (e.key != mine && e.value > 0) e.value];
     if (counted.length < minPeople) return 0;
     final gbDays = counted.fold<int>(0, (a, b) => a + b) / countsADay / gb;
     return min(mostADay, (gbDays * rate).floor());
@@ -244,13 +275,12 @@ class StoragePay {
     final w = weights();
     final total = w.values.fold<double>(0, (a, b) => a + b);
     final scale = total <= pool || total == 0 ? 1.0 : pool / total;
+    final pays = <(String, int, String)>[];
     for (final r in _relays.values) {
       final n = ((w[r.relay] ?? 0) * scale).floor();
       r.lastPaid = n;
       if (n > 0) {
-        final why = 'Storage kept for circles on $_dayNow';
-        final ref = 'storage:${r.relay}:$_dayNow';
-        earn != null ? earn!(r.to!, n, why, ref) : give(r.to!, n, why);
+        pays.add((r.to!, n, 'storage:${r.relay}:$_dayNow'));
         r.paid += n;
       }
       r.lastGbDays = r.held.values.fold<int>(0, (a, b) => a + b) / countsADay / gb.toDouble();
@@ -259,14 +289,22 @@ class StoragePay {
         ..held.clear()
         ..counts = 0
         ..checks = 0
-        ..missed = 0;
+        ..missed = 0
+        ..unproved = 0;
     }
     // A relay with nothing kept, no keeper and nothing paid is forgotten.
     _relays.removeWhere((_, r) => r.to == null && r.paid == 0 && r.missedDays == 0);
+    // Written down as closed before anything is paid (review of 2026-12-13, L2): a stop in between loses a day's pay
+    // rather than paying it twice. Each pay is held under its own ref besides.
+    _dayNow = _day(_now());
+    _save();
+    for (final (to, n, ref) in pays) {
+      earn(to, n, 'Storage kept for circles on ${ref.split(':').last}', ref);
+    }
   }
 
-  /// The rules, and the day so far of the relay named [relay] (where it is known here): what `GET /rewards/storage`
-  /// says. Only a relay's own name finds its day; no list of circle relays is given.
+  /// The rules, and the day so far of the relay named [relay] (where it is known here). `GET /rewards/storage` gives the
+  /// day only to a request signed by that relay's keeper (review of 2026-12-13, L1); anyone else gets the rules alone.
   Map<String, Object?> about(String? relay) {
     final r = relay == null ? null : _relays[relay];
     final held = r?.held.values.fold<int>(0, (a, b) => a + b) ?? 0;
@@ -281,6 +319,7 @@ class StoragePay {
           'counts': r.counts,
           'checks': r.checks,
           'missed': r.missed,
+          'unproved': r.unproved,
           'missedDays': r.missedDays,
           'paid': r.paid,
           'last': r.lastPaid,
@@ -296,7 +335,9 @@ class StoragePay {
         return await r.response.close();
       }
       final relay = r.uri.queryParameters['relay'];
-      final body = about(relay != null && RegExp(r'^[0-9a-f]{32}$').hasMatch(relay) ? relay : null);
+      final asked = relay != null && RegExp(r'^[0-9a-f]{32}$').hasMatch(relay) ? relay : null;
+      final keeper = asked == null ? null : _relays[asked]?.to;
+      final body = about(keeper != null && _signer(r) == keeper ? asked : null);
       r.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
@@ -309,6 +350,28 @@ class StoragePay {
         r.response.statusCode = HttpStatus.internalServerError;
         await r.response.close();
       } catch (_) {}
+    }
+  }
+}
+
+extension on StoragePay {
+  /// The hub id of whoever signed [r] (no body) as the app signs a Files request (files.dart's signedWords), within the
+  /// skew, never the same signature twice; null where unsigned or not good.
+  String? _signer(HttpRequest r) {
+    try {
+      final key = base64Decode(r.headers.value('x-ghost-key') ?? '');
+      final sig = base64Decode(r.headers.value('x-ghost-sig') ?? '');
+      final time = int.parse(r.headers.value('x-ghost-time') ?? '');
+      final now = _now().millisecondsSinceEpoch;
+      if ((now - time).abs() > Files.skew.inMilliseconds) return null;
+      final words = Files.signedWords(r.method, r.uri.toString(), time, hexOf(sha256(const [])));
+      final said = hexOf(sha256([...key, ...utf8.encode(words)]));
+      _replays.removeWhere((_, at) => (now - at).abs() > Files.skew.inMilliseconds);
+      if (_replays.containsKey(said) || !P256.verify(key, utf8.encode(words), sig)) return null;
+      _replays[said] = time;
+      return hexOf(sha256(key).sublist(0, 16));
+    } catch (_) {
+      return null;
     }
   }
 }
@@ -361,6 +424,9 @@ class _Kept {
   final Map<String, int> held = {};
   int counts = 0, checks = 0, missed = 0;
 
+  /// Checks answered while that chunk was being fetched through the box from another copy: not counted (M2).
+  int unproved = 0;
+
   /// Days in a row a check was missed; paid in all; the last day's pay and GB-days.
   int missedDays = 0, paid = 0, lastPaid = 0;
   double lastGbDays = 0;
@@ -372,6 +438,7 @@ class _Kept {
         'counts': counts,
         'checks': checks,
         'missed': missed,
+        'unproved': unproved,
         'missedDays': missedDays,
         'paid': paid,
         'last': lastPaid,
@@ -384,6 +451,7 @@ class _Kept {
     ..counts = (j['counts'] as num?)?.toInt() ?? 0
     ..checks = (j['checks'] as num?)?.toInt() ?? 0
     ..missed = (j['missed'] as num?)?.toInt() ?? 0
+    ..unproved = (j['unproved'] as num?)?.toInt() ?? 0
     ..missedDays = (j['missedDays'] as num?)?.toInt() ?? 0
     ..paid = (j['paid'] as num?)?.toInt() ?? 0
     ..lastPaid = (j['last'] as num?)?.toInt() ?? 0

@@ -4,7 +4,9 @@ import 'dart:math';
 
 import 'package:ghost_relay/circle_grants.dart';
 import 'package:ghost_relay/circle_link.dart' show CircleGrantsFile, shapeOnlyGrants, shapeOnlyWithdraws;
+import 'package:ghost_relay/files.dart' show Files;
 import 'package:ghost_relay/files_roster.dart';
+import 'package:ghost_relay/sha256.dart' show sha256;
 import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/storage_pay.dart';
 import 'package:test/test.dart';
@@ -75,7 +77,7 @@ void main() {
     late Directory dir;
     late DateTime clock;
     late List<PlacedChunk> placed;
-    late Set<String> linked, dropped;
+    late Set<String> linked, dropped, fetching;
     late List<(String, int, String)> paid;
     final keeper = _Key(), other = _Key();
     final a = 'a1' * 16, b = 'b1' * 16, c = 'c1' * 16;
@@ -87,6 +89,7 @@ void main() {
       placed = [];
       linked = {a, b, c};
       dropped = {};
+      fetching = {};
       paid = [];
     });
     tearDown(() => dir.deleteSync(recursive: true));
@@ -96,10 +99,7 @@ void main() {
           chunks: (each) => placed.forEach(each),
           check: (relay, room, hash) async => !dropped.contains(relay),
           linked: linked.contains,
-          give: (to, n, why) {
-            paid.add((to, n, why));
-            return n;
-          },
+          fetchedSince: (room, hash, since) => fetching.contains(hash),
           earn: (to, n, why, ref) {
             paid.add((to, n, ref));
             return n;
@@ -113,7 +113,7 @@ void main() {
     /// [gbs] GB written by each of [by] on [relays], one chunk each.
     void hold(List<String> relays, List<String> by, int gbs) {
       for (final w in by) {
-        placed.add(PlacedChunk(room: room, hash: '${w.substring(0, 2)}${relays.join()}', bytes: gbs * gb, by: w, relays: relays));
+        placed.add(PlacedChunk(room: room, hash: '$w${relays.join()}', bytes: gbs * gb, by: w, relays: relays));
       }
     }
 
@@ -149,6 +149,51 @@ void main() {
       hold([a], [for (var i = 0; i < 20; i++) 'e${i.toString().padLeft(2, '0')}${'0' * 29}'], 25);
       await day(p);
       expect(paid.single.$2, StoragePay.mostADay);
+    });
+
+    test('the same chunk in many files, or written by many people, is kept once by the relay and counted once', () async {
+      final p = pay()..keeper(a, keeper.card(a, clock));
+      // A 25 GB file of zeros is one chunk over and over; the same file put up again is the same chunks.
+      for (final w in writers.take(3)) {
+        for (var i = 0; i < 25; i++) {
+          placed.add(PlacedChunk(room: room, hash: 'zeros', bytes: gb, by: w, relays: [a]));
+        }
+      }
+      await day(p);
+      expect(paid, isEmpty, reason: 'one gigabyte, by one writer: fewer than three counted');
+      // Three distinct chunks by three writers: three GB-days, once each however often repeated.
+      placed.clear();
+      for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 5; j++) {
+          placed.add(PlacedChunk(room: room, hash: 'c$i', bytes: gb, by: writers[i], relays: [a]));
+        }
+      }
+      await day(p);
+      expect(paid.single.$2, 3);
+    });
+
+    test('a keeper card changed during the day starts the day again, and the keeper\'s own files never count', () async {
+      final p = pay()..keeper(a, other.card(a, clock));
+      // Counted for "other" all day long, including files the next keeper wrote.
+      hold([a], [keeper.id, ...writers.take(2)], 10);
+      for (var i = 0; i < 23; i++) {
+        await p.tick();
+        clock = clock.add(StoragePay.countEvery);
+      }
+      p.keeper(a, keeper.card(a, clock));
+      await p.tick();
+      clock = clock.add(StoragePay.countEvery);
+      p.roll();
+      expect(paid, isEmpty, reason: 'an hour under the new keeper, and their own files out of it: two writers');
+    });
+
+    test('a check answered while the chunk was being fetched through the box from another copy proves nothing', () async {
+      final p = pay()..keeper(a, keeper.card(a, clock));
+      hold([a], writers.take(3).toList(), 10);
+      fetching.addAll(placed.map((c) => c.hash));
+      await day(p);
+      expect(paid, isEmpty);
+      expect(p.avoid, isEmpty, reason: 'not counted, but not a miss either');
     });
 
     test('kept only half the day, half is counted', () async {
@@ -223,6 +268,35 @@ void main() {
       hold([a, c], writers.take(3).toList(), 20);
       await day(p);
       expect(paid.map((x) => x.$2), [20, 20]);
+    });
+
+    test('a relay\'s day is told only to its keeper, signed; anyone else, or a signature seen before, gets the rules', () async {
+      final p = pay()..keeper(a, keeper.card(a, clock));
+      hold([a], writers.take(3).toList(), 10);
+      await p.tick();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen(p.handle);
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      Future<Map> ask(Map<String, String> headers) async {
+        final req = await http.getUrl(Uri.parse('http://127.0.0.1:${server.port}/rewards/storage?relay=$a'));
+        headers.forEach(req.headers.set);
+        final res = await req.close();
+        return jsonDecode(await utf8.decodeStream(res)) as Map;
+      }
+
+      Map<String, String> signed(_Key k) {
+        final time = clock.millisecondsSinceEpoch;
+        final words = Files.signedWords('GET', '/rewards/storage?relay=$a', time, hexOf(sha256(const [])));
+        return {'x-ghost-key': base64Encode(k.public), 'x-ghost-time': '$time', 'x-ghost-sig': base64Encode(P256.sign(k.scalar, utf8.encode(words), _bytes()))};
+      }
+
+      expect((await ask({})).containsKey('relay'), isFalse, reason: 'the name alone is not enough');
+      expect((await ask(signed(other))).containsKey('relay'), isFalse, reason: 'not its keeper');
+      final mine = signed(keeper);
+      expect((await ask(mine))['relay'], containsPair('people', 3));
+      expect((await ask(mine)).containsKey('relay'), isFalse, reason: 'the same signature again');
     });
 
     test('what it knows is kept across a restart, and the day so far is told by the relay\'s name only', () async {

@@ -1297,9 +1297,32 @@ class Files {
     }
   }
 
+  /// When each chunk was last fetched from a circle relay, by `<room> <hash>` (ms): storage_pay.dart's check of a relay
+  /// proves nothing while the chunk asked was being fetched through here from another copy (review of 2026-12-13, M2).
+  final Map<String, int> _fetchedAt = {};
+
+  /// Whether the chunk [hash] of the circle [room] was fetched from a circle relay since [since].
+  bool fetchedSince(String room, String hash, DateTime since) => (_fetchedAt['$room $hash'] ?? 0) >= since.millisecondsSinceEpoch;
+
   /// A chunk of a placed file, from the first of [from] (else its holders) that hands back what it is named by; null
   /// where none does.
   Future<Uint8List?> _fetchChunk(_Space s, _Chunk c, [List<String>? from]) async {
+    final room = s.circle;
+    if (room != null) {
+      final now = _now().millisecondsSinceEpoch;
+      if (_fetchedAt.length > 8192) _fetchedAt.removeWhere((_, at) => now - at > const Duration(minutes: 5).inMilliseconds);
+      // Asked for before the answer, and again after: a check that overlaps a fetch at either end is caught.
+      _fetchedAt['$room ${c.hash}'] = now;
+      try {
+        return await _fetchChunkNow(s, c, from);
+      } finally {
+        _fetchedAt['$room ${c.hash}'] = _now().millisecondsSinceEpoch;
+      }
+    }
+    return _fetchChunkNow(s, c, from);
+  }
+
+  Future<Uint8List?> _fetchChunkNow(_Space s, _Chunk c, [List<String>? from]) async {
     final link = circles, room = s.circle;
     for (final relay in from ?? c.relays) {
       try {

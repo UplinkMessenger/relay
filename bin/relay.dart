@@ -252,7 +252,10 @@ Future<void> _main(List<String> args) async {
   // keeper each relay's card names. Off by default.
   final storagePoolSaid = int.tryParse((env['GHOST_STARDUST_STORAGE_POOL'] ?? '').trim());
   final circleLink = federation != null && fedConfig.circles ? federation.circleLink : null;
-  final storagePay = env['GHOST_STORAGE_PAY'] == '1' && circleLink != null
+  // Only with the buckets on (review of 2026-12-13, L2): every day's pay is held 30 days and can be taken back, never
+  // given at once.
+  if (env['GHOST_STORAGE_PAY'] == '1' && (circleLink == null || buckets == null)) stderr.writeln('GHOST_STORAGE_PAY=1 needs GHOST_FED_CIRCLES=on and the Stardust buckets: storage pay is off.');
+  final storagePay = env['GHOST_STORAGE_PAY'] == '1' && circleLink != null && buckets != null
       ? StoragePay(
           dataDir: data,
           chunks: files.eachPlacedChunk,
@@ -261,8 +264,8 @@ Future<void> _main(List<String> args) async {
             return status == ChunkStatus.ok && bytes != null && hexOf(sha256(bytes)) == hash;
           },
           linked: (r) => federation!.linkedWith(r),
-          give: handles.giveBounty,
-          earn: buckets == null ? null : (to, n, why, ref) => handles.earn(to, n, why, hold: const Duration(days: 30), ref: ref),
+          earn: (to, n, why, ref) => handles.earn(to, n, why, hold: const Duration(days: 30), ref: ref),
+          fetchedSince: files.fetchedSince,
           pool: storagePoolSaid != null && storagePoolSaid > 0 ? storagePoolSaid : StoragePay.defaultPool,
           unpaid: {for (final n in (env['GHOST_REWARDS_UNPAID'] ?? '').split(',')) if (n.trim().isNotEmpty) n.trim()},
           personOf: handles.establishedKept,
