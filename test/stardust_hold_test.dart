@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:ghost_relay/eip712.dart';
+import 'package:ghost_relay/keccak.dart';
 import 'package:ghost_relay/secp256k1.dart';
 import 'package:ghost_relay/stardust_hold.dart';
 import 'package:ghost_relay/stardust_v2.dart';
@@ -9,14 +11,40 @@ import 'package:test/test.dart';
 
 import 'stardust_v2_test.dart' show FakeChain;
 
-/// Sends from the hold wallet's own key on the fake chain.
-class HoldSender implements StardustSend {
+/// Signs and sends from the hold wallet's own key on the fake chain: one transaction a nonce, as a chain takes them.
+class HoldSender implements HoldSend {
   HoldSender(this.chain, this.address);
   final FakeChain chain;
   @override
   final String address;
+  int _next = 0, signs = 0;
+
+  /// Whether an RPC takes what is sent ([takes]), and says so ([echo]); and what happens as it is sent (a block mined
+  /// before the answer comes, say).
+  bool takes = true, echo = true;
+  Future<void> Function()? onBroadcast;
+  final Map<int, String> _byNonce = {};
+
   @override
-  Future<String?> send(String to, List<int> data, int gas) => chain.sendAs(address, to, data);
+  Future<({String hash, int nonce, String raw})?> sign(String to, List<int> data, int gas) async {
+    signs++;
+    final raw = Eip712.hex0x(utf8.encode(jsonEncode({'n': _next, 'to': to, 'd': Eip712.hex0x(data)})));
+    return (hash: Eip712.hex0x(keccak256(Eip712.unhex(raw))), nonce: _next, raw: raw);
+  }
+
+  @override
+  Future<bool> broadcast(String raw, int nonce) async {
+    if (!takes) return false;
+    final j = jsonDecode(utf8.decode(Eip712.unhex(raw))) as Map;
+    if (!_byNonce.containsKey(nonce)) {
+      final hash = Eip712.hex0x(keccak256(Eip712.unhex(raw)));
+      _byNonce[nonce] = hash;
+      await chain.sendAs(address, j['to'] as String, Eip712.unhex(j['d'] as String), hash: hash);
+      if (nonce + 1 > _next) _next = nonce + 1;
+    }
+    await onBroadcast?.call();
+    return echo;
+  }
 }
 
 /// Tips and paid first messages (stardust_hold.dart, GMFB-161) against the fake chain: the signed transfer into the
@@ -43,11 +71,14 @@ void main() {
   late DateTime now;
   late StardustHold hold;
   late StardustV2 v;
+  late HoldSender sender;
+  bool stopped = false;
 
   StardustHold makeHold() => StardustHold(
     config: StardustHoldConfig(holdKey: holdKey, treasury: treasury),
     chain: chain,
-    sender: HoldSender(chain, holdAddress),
+    sender: sender,
+    paused: () => stopped,
     token: token,
     walletOf: (id) => wallets[id],
     holdsAName: (id) => id != 'f' * 32,
@@ -111,6 +142,8 @@ void main() {
   setUp(() async {
     dir = Directory.systemTemp.createTempSync('stardust_hold');
     chain = FakeChain(token: token, bridge: bridge, signer: Secp256k1.addressOfScalar(signerKey), address: Secp256k1.addressOfScalar(payerKey));
+    sender = HoldSender(chain, holdAddress);
+    stopped = false;
     wallets = {a: alice, b: bob, c: null};
     alarms = [];
     said = [];
@@ -131,9 +164,7 @@ void main() {
     expect(chain.balances[bob], whole(95));
     expect(chain.balances[treasury], whole(5));
     expect(chain.balances[holdAddress] ?? BigInt.zero, BigInt.zero);
-    expect(hold.tipsOn([m1, '2' * 64]), {
-      m1: {'n': 100, 'by': {a: 100}},
-    });
+    expect(hold.read(['stardust', 'tips'], {'m': m1})!.$1, HttpStatus.badRequest, reason: 'who tipped a message isn\'t for anyone to list');
     expect(said.any((s) => s.$1 == b && s.$2['dir'] == 'stardust-tip' && s.$2['by'] == 'alice'), isTrue);
     final byId = hold.read(['stardust', 'tips'], {'id': '${'d' * 32},${'e' * 32}'})!.$2['byId'] as Map;
     expect(byId.keys, ['d' * 32], reason: 'a tip never paid is not there');
@@ -240,5 +271,103 @@ void main() {
     expect(info['refundDays'], 7);
     expect(info['tip'], [1, 1000]);
     expect(info['dm'], [5, 1000]);
+  });
+
+  // The security review of 2026-12-13.
+  group('paying out safely', () {
+    test('H1: a payout mined before the RPC answers is known to the watcher, so no alarm', () async {
+      sender.onBroadcast = () async {
+        chain.mine();
+        chain.deepen();
+        await v.tick();
+      };
+      await pay(a, aliceKey, {'kind': 'tip', 'to': b, 'n': 100, 'id': 'd' * 32, 'm': m1});
+      expect(alarms, isEmpty);
+      expect(v.stopped, isNull);
+      expect(chain.balances[bob], whole(95));
+    });
+
+    test('M1: taken without saying so, the same transaction is sent again and nothing is paid twice', () async {
+      sender.echo = false;
+      await pay(a, aliceKey, {'kind': 'tip', 'to': b, 'n': 100, 'id': 'd' * 32, 'm': m1});
+      await settle();
+      expect(chain.balances[bob], whole(95));
+      expect(chain.balances[treasury], whole(5));
+      expect(sender.signs, 2, reason: 'one for the author, one for the fee, each once');
+      expect(hold.owed, 0);
+      expect(alarms, isEmpty);
+    });
+
+    test('M1: never taken, it waits on its one transaction and nothing else is signed, then is left for a person', () async {
+      sender.takes = false;
+      await pay(a, aliceKey, {'kind': 'tip', 'to': b, 'n': 100, 'id': 'd' * 32, 'm': m1});
+      expect(sender.signs, 1, reason: 'the fee waits behind the open one');
+      now = now.add(const Duration(hours: 2));
+      await settle();
+      expect(hold.stuck, 1);
+      expect(chain.balances[bob] ?? BigInt.zero, BigInt.zero);
+    });
+
+    test('M2: nothing is paid out while Stardust is stopped', () async {
+      stopped = true;
+      await pay(a, aliceKey, {'kind': 'tip', 'to': b, 'n': 100, 'id': 'd' * 32, 'm': m1});
+      expect(sender.signs, 0);
+      expect(chain.balances[holdAddress], whole(100));
+      stopped = false;
+      await settle();
+      expect(chain.balances[bob], whole(95));
+    });
+
+    test('L1: a reverted payout is tried again later each time, then left for a person', () async {
+      await pay(a, aliceKey, {'kind': 'tip', 'to': c, 'n': 40, 'id': 'd' * 32, 'm': m1});
+      // The hold wallet short of what it owes carol (taken from it on the side).
+      chain.balances[holdAddress] = whole(1);
+      wallets[c] = '0x00000000000000000000000000000000000000cc';
+      await settle();
+      expect(sender.signs, 2, reason: 'the fee, then carol\'s once: the retry waits a minute');
+      for (final wait in [1, 10, 10]) {
+        now = now.add(Duration(minutes: wait, seconds: 1));
+        await settle();
+      }
+      expect(sender.signs, 4, reason: 'three tries at most');
+      expect(hold.stuck, 1);
+      expect(alarms, isEmpty);
+    });
+
+    test('L2: a payout written down and sent before a stop goes on after it; one half made is left for a person', () async {
+      sender.echo = false;
+      sender.takes = false;
+      await pay(a, aliceKey, {'kind': 'tip', 'to': b, 'n': 100, 'id': 'd' * 32, 'm': m1});
+      sender.takes = true;
+      sender.echo = true;
+      hold = makeHold();
+      v = makeV2();
+      await settle();
+      expect(chain.balances[bob], whole(95));
+      expect(chain.balances[treasury], whole(5));
+      final f = File('${dir.path}/stardust_hold.json');
+      final j = jsonDecode(f.readAsStringSync()) as Map;
+      ((j['payouts'] as Map).values.first as Map)
+        ..['state'] = 'sending'
+        ..remove('raw');
+      f.writeAsStringSync(jsonEncode(j));
+      hold = makeHold();
+      expect(hold.stuck, 1);
+    });
+
+    test('L3: a tip id paid twice is paid on twice and counted once; a payment the hold can\'t book is written down apart', () async {
+      final keep = {'id': 'd' * 32, 'to': b, 'n': 10, 'm': m1, 'fromWallet': alice};
+      chain.balances[holdAddress] = whole(20);
+      hold.done(a, 'tip', 10, keep, toWallet: holdAddress);
+      hold.done(a, 'tip', 10, keep, toWallet: holdAddress);
+      await settle();
+      expect(chain.balances[bob], whole(19), reason: '9.5 each, whole Stardust rounded at the fee');
+      expect((hold.read(['stardust', 'tips'], {'id': 'd' * 32})!.$2['byId'] as Map).length, 1);
+      File('${dir.path}/stardust_hold.json').writeAsStringSync('not json');
+      hold = makeHold();
+      hold.done(a, 'tip', 10, {...keep, 'id': 'e' * 32}, toWallet: holdAddress);
+      expect(File('${dir.path}/stardust_hold_unbooked.jsonl').readAsStringSync(), contains('e' * 32));
+      expect((hold.info()['hold'] as Map)['unbooked'], 1);
+    });
   });
 }

@@ -1092,6 +1092,14 @@ abstract class StardustSend {
   Future<String?> send(String to, List<int> data, int gas);
 }
 
+/// What signs a call and sends it apart, so its hash is written down before it can land: the hold wallet's key
+/// ([PayerKey.sign], [PayerKey.broadcast]; stardust_hold.dart).
+abstract class HoldSend {
+  String get address;
+  Future<({String hash, int nonce, String raw})?> sign(String to, List<int> data, int gas);
+  Future<bool> broadcast(String raw, int nonce);
+}
+
 /// v1's RPC reading, and v2's two more.
 class RpcChainV2 extends RpcChain implements StardustV2Chain {
   RpcChainV2(super.urls, {super.post});
@@ -1142,7 +1150,7 @@ class RpcChainV2 extends RpcChain implements StardustV2Chain {
 /// failed send is (a spend is only called failed once its deadline is long past, when no block can take it).
 ///
 /// **What it offers for gas** is [ChainFees]'s: the middle of what the RPCs say, never over [ceiling].
-class PayerKey implements StardustSend {
+class PayerKey implements StardustSend, HoldSend {
   PayerKey({required this.chainId, required this.rpc, required this.key, int maxGwei = ChainFees.defaultMaxGwei, Future<Object?> Function(String url, Map<String, Object?> body)? post, DateTime Function()? now})
     : ceiling = BigInt.from(maxGwei) * ChainFees.gwei,
       _post = post,
@@ -1192,6 +1200,63 @@ class PayerKey implements StardustSend {
     final mine = _line.then((_) => _send(to, data, gas));
     _line = mine.then((_) {}, onError: (_) {});
     return mine;
+  }
+
+  /// Signs a call to [to] with [gas] and sends it nowhere: its hash, nonce and raw bytes (hex), or null where the RPCs
+  /// couldn't be asked or the chain is dearer than [ceiling]. Whoever asks writes the hash down, then [broadcast]s it,
+  /// and sends the same raw bytes again (never a new call) until it lands, so the one nonce is paid at most once (the
+  /// hold wallet's payouts, stardust_hold.dart). The next sign takes the nonce after it once it was taken.
+  Future<({String hash, int nonce, String raw})?> sign(String to, List<int> data, int gas) {
+    final mine = _line.then((_) => _sign(to, data, gas));
+    _line = mine.then((_) {}, onError: (_) {});
+    return mine;
+  }
+
+  /// Sends [raw] (from [sign], with [nonce]) to every RPC: whether one took it (answered its hash).
+  Future<bool> broadcast(String raw, int nonce) {
+    final mine = _line.then((_) => _broadcast(raw, nonce));
+    _line = mine.then((_) {}, onError: (_) {});
+    return mine;
+  }
+
+  Future<({String hash, int nonce, String raw})?> _sign(String to, List<int> data, int gas) async {
+    try {
+      final counts = await _all('eth_getTransactionCount', [address, 'pending']);
+      final price = ChainFees.middle(await _all('eth_gasPrice', const []));
+      if (counts.isEmpty || price == null) return null;
+      final fees = ChainFees.bid(price, ChainFees.middle(await _all('eth_maxPriorityFeePerGas', const [])) ?? StardustGuardian.leastTip, ceiling);
+      if (fees == null) return null;
+      final pending = counts.reduce((a, b) => a > b ? a : b).toInt();
+      final now = _now().millisecondsSinceEpoch;
+      _sentAt.removeWhere((n, _) => n < pending);
+      var nonce = max(_next, pending);
+      if (pending < _next) {
+        final at = _sentAt[pending];
+        if (at == null || now - at >= gapAfter.inMilliseconds) nonce = pending;
+      }
+      final raw = Eip1559Tx(chainId: chainId, nonce: nonce, maxPriorityFee: fees.tip, maxFee: fees.maxFee, gas: gas, to: to, data: data).signed(key);
+      return (hash: Eip712.hex0x(keccak256(raw)), nonce: nonce, raw: Eip712.hex0x(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _broadcast(String raw, int nonce) async {
+    try {
+      final hash = Eip712.hex0x(keccak256(Eip712.unhex(raw)));
+      var took = false;
+      for (final url in rpc) {
+        final got = await _ask(url, 'eth_sendRawTransaction', [raw]);
+        if (got is String && got.toLowerCase() == hash) took = true;
+      }
+      if (took) {
+        _sentAt[nonce] = _now().millisecondsSinceEpoch;
+        if (nonce + 1 > _next) _next = nonce + 1;
+      }
+      return took;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String?> _send(String to, List<int> data, int gas) async {

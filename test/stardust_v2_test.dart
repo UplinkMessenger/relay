@@ -50,9 +50,9 @@ class FakeChain implements StardustV2Chain, StardustSend {
   Future<String?> send(String to, List<int> data, int gas) => sendAs(address, to, data);
 
   /// A transaction from another key than the payer's (the hold wallet's, stardust_hold_test.dart).
-  Future<String?> sendAs(String from, String to, List<int> data) async {
+  Future<String?> sendAs(String from, String to, List<int> data, {String? hash}) async {
     if (refuseSends) return null;
-    final tx = Eip712.hex0x(keccak256(utf8.encode('tx${_tx++}')));
+    final tx = hash ?? Eip712.hex0x(keccak256(utf8.encode('tx${_tx++}')));
     _pool.add((tx, to.toLowerCase(), data, from.toLowerCase()));
     sent.add(tx);
     return tx;

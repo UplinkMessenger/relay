@@ -356,6 +356,8 @@ Future<void> _main(List<String> args) async {
   // Tips on messages and paid first messages (stardust_hold.dart, GMFB-161), with v2 on and GHOST_STARDUST_HOLD_KEY_FILE
   // and GHOST_STARDUST_TREASURY set: the hold wallet's own key pays on what it holds, and needs the chain's coin for gas.
   final holdConfig = StardustHoldConfig.from(env, v2Config);
+  // Stardust v2, once made below: the hold pays nothing out while it is stopped.
+  StardustV2? v2Made;
   final hold = stardust == null || v2Config == null || holdConfig == null
       ? null
       : (StardustHold(
@@ -369,6 +371,7 @@ Future<void> _main(List<String> args) async {
           dataDir: data,
           say: handles.sayTo,
           tell: handles.tellSouls,
+          paused: () => v2Made?.stopped != null,
         )..load());
   final v2 = stardust == null || v2Config == null
       ? null
@@ -401,6 +404,7 @@ Future<void> _main(List<String> args) async {
       ..v2Info = v2.info
       ..v2Route = v2.route;
     if (hold != null) {
+      v2Made = v2;
       v2.holdOut = hold;
       stardust
         ..holdRead = hold.read
