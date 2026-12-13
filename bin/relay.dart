@@ -12,6 +12,7 @@ import 'package:ghost_relay/federation.dart';
 import 'package:ghost_relay/public_relays.dart';
 import 'package:ghost_relay/feedback.dart';
 import 'package:ghost_relay/files.dart';
+import 'package:ghost_relay/relay_proofs.dart';
 import 'package:ghost_relay/rewards.dart';
 import 'package:ghost_relay/shares.dart';
 import 'package:ghost_relay/handles.dart';
@@ -228,6 +229,15 @@ Future<void> _main(List<String> args) async {
   // day unless GHOST_STARDUST_RELAY_POOL says otherwise) and signed answers only (2026-12-08 audit: unset, every stub
   // was paid in full). Keepers, and the people a relay carried for, are counted as established people either way.
   final poolSaid = int.tryParse((env['GHOST_STARDUST_RELAY_POOL'] ?? '').trim());
+  // Relay proofs on Monad (relay_proofs.dart; the app's docs/relay_proofs.md): GHOST_PROOFS_CONTRACT, and
+  // GHOST_PROOFS_WATCH=1 on each official relay (a watcher, signing what it saw of every claimed relay each day), and
+  // GHOST_PROOFS=1 with GHOST_PROOFS_WATCHERS on the relay that pays rewards (the keeper: a relay fewer than the
+  // contract's quorum of watchers saw up earns nothing, and each day goes on the chain from v2's payer key). The
+  // keeper is made below, once the payer is; until then, and where it can't be, rewards are paid on this relay's
+  // count alone, as before.
+  final proofsConfig = ProofsConfig.from(env);
+  ProofKeeper? proofKeeper;
+  final proofsKeep = proofsConfig != null && proofsConfig.keep;
   final rewards = env['GHOST_REWARDS'] == '1'
       ? Rewards(
           dataDir: data,
@@ -238,9 +248,27 @@ Future<void> _main(List<String> args) async {
           signedOnly: buckets != null || env['GHOST_REWARDS_SIGNED'] == '1',
           unpaid: {for (final n in (env['GHOST_REWARDS_UNPAID'] ?? '').split(',')) if (n.trim().isNotEmpty) n.trim()},
           personOf: handles.establishedKept,
+          seenOf: !proofsKeep ? null : (day) async => proofKeeper == null ? (seen: const <String, int>{}, quorum: 0) : proofKeeper.seenOf(day),
+          onClosed: !proofsKeep ? null : (day, rows) => proofKeeper?.closed(day, rows),
         )
       : null;
-  if (rewards != null) federation?.onCarried = rewards.carried;
+  final proofWatcher = proofsConfig == null || !proofsConfig.watch
+      ? null
+      : ProofWatcher(
+          dataDir: data,
+          chainId: proofsConfig.chainId,
+          contract: proofsConfig.contract,
+          linked: (r) => federation?.linkedTo(r) ?? false,
+          targets: rewards != null
+              ? () async => ProofsConfig.targetsFrom(rewards.list().cast<String, dynamic>())
+              : () async => ProofsConfig.targetsFrom(await ProofFetch.get(proofsConfig.list, most: 1 << 20)),
+        );
+  if (rewards != null || proofWatcher != null) {
+    federation?.onCarried = (relay, bytes, who) {
+      rewards?.carried(relay, bytes, who);
+      proofWatcher?.carried(relay, bytes);
+    };
+  }
   // A keeper who moved to new keys: their claimed relays go to the new id once the move's window closes.
   if (rewards != null) hub.onSettled.add(rewards.moveKeeper);
   // A keeper's relay answers /reward signed by its federation key, over the asker's number (rewards.dart).
@@ -388,6 +416,24 @@ Future<void> _main(List<String> args) async {
   // GHOST_NAMES_CHAIN_CONTRACT set: sent and paid for by the contract's registrar, the key in
   // GHOST_NAMES_REGISTRAR_KEY_FILE, else v2's payer (never on a main network). Only on the relay that
   // keeps the one directory (uplink-main).
+  if (proofsKeep) {
+    if (payer == null || rewards == null || proofsConfig.watchers.isEmpty) {
+      stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; rewards are paid on this relay\'s count alone');
+    } else {
+      final proofsChain = RpcChainV2(v2Config!.rpc);
+      proofKeeper = ProofKeeper(
+        dataDir: data,
+        chainId: proofsConfig.chainId,
+        contract: proofsConfig.contract,
+        watcherHosts: proofsConfig.watchers,
+        read: (to, data) => proofsChain.read(to, data),
+        receipt: proofsChain.receipt,
+        payer: payer,
+        own: proofWatcher,
+        say: stderr.writeln,
+      )..start();
+    }
+  }
   final namesConfig = NamesChainConfig.from(env, v2Config);
   if (v2 != null && namesConfig == null && (env['GHOST_NAMES_CHAIN_CONTRACT'] ?? '').trim().isNotEmpty) {
     stderr.writeln('relay: usernames stay off the chain: the contract isn\'t an address, or its registrar\'s key (GHOST_NAMES_REGISTRAR_KEY_FILE) is missing or does another job');
@@ -431,8 +477,10 @@ Future<void> _main(List<String> args) async {
     }
   }
 
-  final relay = Relay(onLoaded: bucketsOn, dataDir: data, verbose: verbose, hub: hub, files: files, shares: Shares(dir: Directory('${data.path}/shares'), files: files), rewards: rewards, rewardCard: rewardCard, stardust: stardust, feedback: feedback, market: market, bounty: Bounty(key: Bounty.keyFrom(env), give: handles.giveBounty), souls: SoulsSend(send: handles.sendSouls, receiptOf: handles.soulsReceipt, soulsOf: handles.soulsOf), peek: Peek(), usage: usage, chain: chain, hop: hop, web: web, appOrigin: appOrigin, vpn: vpn);
+  final relay = Relay(onLoaded: bucketsOn, dataDir: data, verbose: verbose, hub: hub, files: files, shares: Shares(dir: Directory('${data.path}/shares'), files: files), rewards: rewards, rewardCard: rewardCard, proofs: proofWatcher == null && proofKeeper == null ? null : Proofs(watcher: proofWatcher, keeper: proofKeeper), stardust: stardust, feedback: feedback, market: market, bounty: Bounty(key: Bounty.keyFrom(env), give: handles.giveBounty), souls: SoulsSend(send: handles.sendSouls, receiptOf: handles.soulsReceipt, soulsOf: handles.soulsOf), peek: Peek(), usage: usage, chain: chain, hop: hop, web: web, appOrigin: appOrigin, vpn: vpn);
   final got = await relay.start(host: host, port: port);
+  proofWatcher?.start();
+  if (proofWatcher != null) stdout.writeln('relay: a relay-proofs watcher, signing as ${proofWatcher.address}${proofKeeper != null ? ', and their keeper' : ''}');
   // A circle relay: a hop that reaches it over a link is a connection to its own hub, made here.
   if (federation != null && fedConfig.grantsFile.isNotEmpty) {
     final self = host == '0.0.0.0' || host == '::' ? InternetAddress.loopbackIPv4.address : host;
@@ -444,6 +492,8 @@ Future<void> _main(List<String> args) async {
   stdout.writeln('Uplink relay listening on ws://$host:$got (${relay.channelCount} pairings kept; ${handles.linked} handles linked; ${files.spaces} Files spaces; ${market.listed} plugins listed; call relay: ${turn.on ? turn.urls.join(' ') : 'off'}; link helpers: ${hub.helpers.isEmpty ? 'none' : hub.helpers.join(' ')}; connections hold at most ${WireBudget.shared.most >> 20} MB together; the app in a browser: ${web == null ? 'off' : (web.there ? '/app/' : 'no index.html in $webDir')}${appOrigin == null ? '' : ', and at $appOrigin'}; sign-ins bound to: ${hub.names.isEmpty ? 'none' : hub.names.join(' ')}; held for people away: ${keepHeld ? 'kept on disk too' : 'in memory'}; passed on: usage ${usage == null ? 'off' : 'to ${usage.host}'}, chains ${chain == null ? 'off' : 'to ${chain.hosts.length} servers'}; hops: ${hostsHop == null ? 'off' : 'to ${hostsHop.to.join(' ')}'}${circleHops ? ', and to circle relays' : ''}; onion: ${onion ?? 'none'}; place: ${place == null ? 'not said' : '${place.city} (${place.lat}, ${place.lon})'}; other relays: ${federation == null ? 'off' : '${fedConfig.mode.name}, this one is ${federation.id}'}; sign-ins: ${handles.ways.entries.where((e) => e.value == 'signin').map((e) => e.key).join(', ').padRight(1, '-')})');
   for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
     signal.watch().listen((_) async {
+      proofWatcher?.stop();
+      proofKeeper?.stop();
       await relay.stop();
       exit(0);
     });

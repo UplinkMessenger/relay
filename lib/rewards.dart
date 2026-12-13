@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'files.dart';
 import 'p256.dart';
+import 'relay_proofs.dart' show Payout;
 import 'sha256.dart';
 
 /// Stardust for running a relay (Matt, 2026-12-03: features to bring investors in, "community-run relays with
@@ -57,6 +58,12 @@ import 'sha256.dart';
 ///   each one's bytes. A keeper's own bots, writing to each other, make nothing unless each is a person a month old.
 /// - **The network is where the answer came from**: the address the look at `/reward` connected to, not a name the
 ///   keeper's own DNS gives. A relay whose network can't be found counts on one network with every other such relay.
+///
+/// **Seen by several, on the chain** (GMFB-160, relay_proofs.dart; the app's docs/relay_proofs.md). With [seenOf] set
+/// (`GHOST_PROOFS=1`), a day is not paid when it ends: it waits until the watchers (the official relays, each looking
+/// at every claimed relay with its own key) have signed what they saw, and a relay fewer than the contract's quorum of
+/// them saw up earns nothing, whatever this relay counted. Then [onClosed] is told what each claimed relay was paid,
+/// and from what, for the day's post on Monad. A day whose watchers can't be had in [waitDays] pays nothing.
 class Rewards {
   Rewards({
     required this.dataDir,
@@ -68,6 +75,8 @@ class Rewards {
     this.unpaid = const {},
     this.personOf,
     this.localForTests = false,
+    this.seenOf,
+    this.onClosed,
     Future<Map<String, dynamic>?> Function(Uri url)? fetch,
     Future<String?> Function(String host)? netOf,
     DateTime Function()? now,
@@ -104,6 +113,20 @@ class Rewards {
   /// A test's own relay on this machine may be asked, over plain http (`127.0.0.1:port`, `localhost:port`). Never set
   /// by the relay itself: there every look at `/reward` is https to a public address ([publicAddress]).
   final bool localForTests;
+
+  /// How many watchers saw each relay up on a day, and how many must have: null while that isn't known yet
+  /// (relay_proofs.dart's [ProofKeeper.seenOf]). Unset, days are paid as they end, on this relay's count alone.
+  final Future<({Map<String, int> seen, int quorum})?> Function(String day)? seenOf;
+
+  /// A day paid with [seenOf]: every relay that was claimed that day, what it was paid and from what.
+  final void Function(String day, List<Payout> rows)? onClosed;
+
+  /// How long a day waits for its watchers before it is closed paying nothing: one less than the contract's LATE_DAYS,
+  /// so it can still be posted.
+  static const waitDays = 6;
+
+  /// Days ended and waiting for their watchers ([seenOf]): each relay's day as it closed.
+  final Map<String, List<_Claimed>> _waiting = {};
 
   final Future<Map<String, dynamic>?> Function(Uri url)? _fetchWith;
   final Future<String?> Function(String host)? _netOfWith;
@@ -156,7 +179,12 @@ class Rewards {
           _servedBy[p] = (c.day, c.relay);
         }
       }
+      for (final w in (j['waiting'] as List? ?? const [])) {
+        _waiting[(w as Map)['day'] as String] = [for (final r in w['relays'] as List) _Claimed.fromJson(r as Map)];
+      }
     } catch (_) {}
+    // Proofs turned off with days still waiting for their watchers: paid on this relay's own count, as before.
+    if (seenOf == null && _waiting.isNotEmpty) await _settleWith((_) async => (seen: null, quorum: 0));
     _timer = Timer.periodic(probeEvery, (_) => unawaited(tick()));
   }
 
@@ -168,7 +196,10 @@ class Rewards {
   void _save() {
     try {
       dataDir.createSync(recursive: true);
-      final tmp = File('${_file.path}.tmp')..writeAsStringSync(jsonEncode({'relays': [for (final r in _relays.values) r.toJson()]}));
+      final tmp = File('${_file.path}.tmp')..writeAsStringSync(jsonEncode({
+          'relays': [for (final r in _relays.values) r.toJson()],
+          if (_waiting.isNotEmpty) 'waiting': [for (final e in _waiting.entries) {'day': e.key, 'relays': [for (final r in e.value) r.toJson()]}],
+        }));
       tmp.renameSync(_file.path);
     } catch (_) {}
   }
@@ -214,7 +245,7 @@ class Rewards {
   void _roll(_Claimed r) {
     final today = _day(_now());
     if (r.day == today) return;
-    if (pool != null) return _closeAll(today);
+    if (pool != null || seenOf != null) return _closeAll(today);
     if (r.day.isNotEmpty) {
       final n = due(probes: r.probes, up: r.up, bytes: _counted(r), people: r.people.length);
       if (n > 0 && !unpaid.contains(r.relay) && _keeperOf(r) != null) {
@@ -254,10 +285,16 @@ class Rewards {
     for (final r in closing) {
       if (r.day.isNotEmpty) (byDay[r.day] ??= []).add(r);
     }
-    for (final day in byDay.values) {
+    for (final e in byDay.entries) {
+      final day = e.value;
+      if (seenOf != null) {
+        // Paid once its watchers are known (settle), on the day as it closed.
+        (_waiting[e.key] ??= []).addAll([for (final r in day) _Claimed.fromJson(r.toJson())]);
+        continue;
+      }
       final w = weights(day);
       final total = w.values.fold<double>(0, (a, b) => a + b);
-      final scale = total <= pool! || total == 0 ? 1.0 : pool! / total;
+      final scale = pool == null || total <= pool! || total == 0 ? 1.0 : pool! / total;
       for (final r in day) {
         final n = ((w[r.relay] ?? 0) * scale).floor();
         if (n > 0) {
@@ -284,11 +321,15 @@ class Rewards {
   /// Each of [relays]' weight for one day: what it earned ([due]), none for the [unpaid] or a keeper who is not a
   /// person, only the best of those on one network (all those on a network not found being on one), and a person's
   /// relays in full, then by [keeperShare].
-  Map<String, double> weights(List<_Claimed> relays) {
+  ///
+  /// With [seen], a relay fewer than [quorum] watchers saw up weighs nothing.
+  Map<String, double> weights(List<_Claimed> relays, {Map<String, int>? seen, int quorum = 0}) {
     final keepers = {for (final r in relays) r.relay: _keeperOf(r)};
     final base = {
       for (final r in relays)
-        r.relay: unpaid.contains(r.relay) || keepers[r.relay] == null ? 0 : due(probes: r.probes, up: r.up, bytes: _counted(r), people: r.people.length),
+        r.relay: unpaid.contains(r.relay) || keepers[r.relay] == null || (seen != null && (seen[r.relay] ?? 0) < quorum)
+            ? 0
+            : due(probes: r.probes, up: r.up, bytes: _counted(r), people: r.people.length),
     };
     final best = <String, _Claimed>{};
     for (final r in relays) {
@@ -330,8 +371,68 @@ class Rewards {
     return min(mostADay, daily + perStep * (bytes ~/ step));
   }
 
+  /// Pays the days waiting for their watchers whose watchers are known now ([seenOf]), oldest first; a day waiting
+  /// more than [waitDays] is closed paying nothing.
+  Future<void> settle() => _settleWith((day) async {
+    final s = await seenOf!(day);
+    return s == null ? null : (seen: s.seen, quorum: s.quorum);
+  });
+
+  Future<void> _settleWith(Future<({Map<String, int>? seen, int quorum})?> Function(String day) seenFor) async {
+    for (final day in (_waiting.keys.toList()..sort())) {
+      var s = await seenFor(day);
+      if (s == null) {
+        final age = _now().toUtc().difference(DateTime.parse('${day}T00:00:00Z')).inDays;
+        if (age <= waitDays) continue;
+        s = (seen: const <String, int>{}, quorum: 1 << 30);
+      }
+      final seen = s.seen;
+      if (seen == null) {
+        // Paid on this relay's count alone ([seenOf] unset now).
+        final relays = _waiting.remove(day)!;
+        final w = weights(relays);
+        final total = w.values.fold<double>(0, (a, b) => a + b);
+        final scale = pool == null || total <= pool! || total == 0 ? 1.0 : pool! / total;
+        for (final r in relays) {
+          final n = ((w[r.relay] ?? 0) * scale).floor();
+          if (n > 0) _pay(r, n);
+          final live = _relays[r.relay];
+          if (live != null) {
+            live.paid += n;
+            live.lastPaid = n;
+          }
+        }
+        _save();
+        continue;
+      }
+      final relays = _waiting.remove(day);
+      if (relays == null) continue;
+      final w = weights(relays, seen: seen, quorum: s.quorum);
+      final total = w.values.fold<double>(0, (a, b) => a + b);
+      final scale = pool == null || total <= pool! || total == 0 ? 1.0 : pool! / total;
+      final rows = <Payout>[];
+      for (final r in relays) {
+        final n = ((w[r.relay] ?? 0) * scale).floor();
+        if (n > 0) _pay(r, n);
+        final live = _relays[r.relay];
+        if (live != null) {
+          live.paid += n;
+          live.lastPaid = n;
+          live.lastSeen = seen[r.relay] ?? 0;
+        }
+        rows.add(Payout(relay: r.relay, amount: n, seen: seen[r.relay] ?? 0, probes: min(r.probes, 0xffff), up: min(r.up, 0xffff), people: min(r.people.length, 0xffff), counted: _counted(r)));
+      }
+      _lastQuorum = s.quorum >= 1 << 30 ? _lastQuorum : s.quorum;
+      _save();
+      onClosed?.call(day, rows);
+    }
+  }
+
+  int? _lastQuorum;
+
   /// Looks at every claimed relay once, and pays the days that ended.
   Future<void> tick() async {
+    if (seenOf != null) await settle();
     final today = _day(_now());
     _servedBy.removeWhere((_, s) => s.$1 != today);
     for (final r in _relays.values.toList()) {
@@ -481,10 +582,10 @@ class Rewards {
     final relays = _relays.values.toList()..forEach(_roll);
     relays.sort((a, b) => b.bytes != a.bytes ? b.bytes.compareTo(a.bytes) : b.paid.compareTo(a.paid));
     return {
-      'rules': {'daily': daily, 'perStep': perStep, 'step': step, 'most': mostADay, 'up': upEnough, 'every': probeEvery.inMinutes, 'pool': ?pool, 'signed': signedOnly, 'people': minPeople, 'perPerson': perPersonMost},
+      'rules': {'daily': daily, 'perStep': perStep, 'step': step, 'most': mostADay, 'up': upEnough, 'every': probeEvery.inMinutes, 'pool': ?pool, 'signed': signedOnly, 'people': minPeople, 'perPerson': perPersonMost, if (seenOf != null) 'proofs': true, 'quorum': ?_lastQuorum},
       'relays': [
         for (final r in relays)
-          {'relay': r.relay, 'host': r.host, 'linked': here(r.relay), 'probes': r.probes, 'up': r.up, 'bytes': r.bytes, 'people': r.people.length, 'paid': r.paid, 'last': r.lastPaid, 'since': r.since},
+          {'relay': r.relay, 'host': r.host, 'linked': here(r.relay), 'probes': r.probes, 'up': r.up, 'bytes': r.bytes, 'people': r.people.length, 'paid': r.paid, 'last': r.lastPaid, 'since': r.since, 'seen': ?r.lastSeen},
       ],
     };
   }
@@ -569,10 +670,13 @@ class _Claimed {
   final int since;
   int probes = 0, up = 0, bytes = 0, paid = 0, lastPaid = 0;
 
+  /// How many watchers saw it up on the last day paid with proofs ([Rewards.seenOf]).
+  int? lastSeen;
+
   /// The established people it carried for today, by a short hash, and how many of their bytes count.
   final Map<String, int> people = {};
 
-  Map<String, Object?> toJson() => {'relay': relay, 'host': host, 'to': to, 'since': since, 'day': day, 'probes': probes, 'up': up, 'bytes': bytes, 'paid': paid, 'last': lastPaid, 'was': ?was, 'net': ?net, 'people': people};
+  Map<String, Object?> toJson() => {'relay': relay, 'host': host, 'to': to, 'since': since, 'day': day, 'probes': probes, 'up': up, 'bytes': bytes, 'paid': paid, 'last': lastPaid, 'was': ?was, 'net': ?net, 'people': people, 'seen': ?lastSeen};
   factory _Claimed.fromJson(Map j) => _Claimed(relay: j['relay'] as String, host: j['host'] as String, to: j['to'] as String, since: (j['since'] as num).toInt(), day: (j['day'] as String?) ?? '')
     ..was = j['was'] is String ? j['was'] as String : null
     ..net = j['net'] is String ? j['net'] as String : null
@@ -581,6 +685,7 @@ class _Claimed {
     ..bytes = (j['bytes'] as num?)?.toInt() ?? 0
     ..paid = (j['paid'] as num?)?.toInt() ?? 0
     ..lastPaid = (j['last'] as num?)?.toInt() ?? 0
+    ..lastSeen = (j['seen'] as num?)?.toInt()
     ..people.addAll({for (final e in (j['people'] as Map? ?? const {}).entries) e.key as String: (e.value as num).toInt()});
 }
 
