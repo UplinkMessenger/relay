@@ -78,6 +78,56 @@ void main() {
     }
   });
 
+  group('never a page in a browser (the audit of 2026-12-14)', () {
+    Future<HttpClientResponse> ask(String path, Map<String, String> headers) async {
+      final c = HttpClient();
+      final req = await c.getUrl(Uri.parse('http://127.0.0.1:$port$path').replace(queryParameters: {'u': 'http://site.example/page'}));
+      headers.forEach(req.headers.set);
+      final res = await req.close();
+      await res.drain<void>();
+      c.close(force: true);
+      return res;
+    }
+
+    test('a link opened, or a frame, gets nothing; what the app and the web app read are answered', () async {
+      final through = _Through(base);
+      final r = Relay(peek: through, appOrigin: 'https://app.example');
+      port = await r.start(port: 0);
+      addTearDown(r.stop);
+      for (final h in [
+        {'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document'},
+        {'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe'},
+        {'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'object'},
+        {'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script'},
+        {'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image'},
+      ]) {
+        expect((await ask('/peek', h)).statusCode, 403, reason: '$h');
+      }
+      // The app (no such lines), and the web app's own fetch.
+      for (final h in [<String, String>{}, {'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty'}]) {
+        expect((await ask('/peek', h)).statusCode, 200, reason: '$h');
+      }
+      // A picture may be drawn; it may not be opened as a page either.
+      expect((await ask('/peek/picture', {'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image'})).statusCode, isNot(403));
+      expect((await ask('/peek/picture', {'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document'})).statusCode, 403);
+    });
+
+    test('every answer runs nothing, and a page is to be saved, not shown', () async {
+      final through = _Through(base);
+      final r = Relay(peek: through);
+      port = await r.start(port: 0);
+      addTearDown(r.stop);
+      final page = await ask('/peek', const {});
+      expect(page.statusCode, 200);
+      expect(page.headers.value('content-security-policy'), Peek.policy);
+      expect(page.headers.value('content-security-policy'), startsWith('sandbox'));
+      expect(page.headers.value('content-disposition'), startsWith('attachment'));
+      expect(page.headers.value('x-frame-options'), 'DENY');
+      final refused = await ask('/peek', {'sec-fetch-mode': 'navigate'});
+      expect(refused.headers.value('content-security-policy'), Peek.policy, reason: 'a refusal too');
+    });
+  });
+
   test('the app\'s page may read the answer', () async {
     final r = await get('/peek', 'https://example.com:8080/', origin: 'https://app.example');
     expect(r.cors, 'https://app.example');

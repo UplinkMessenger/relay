@@ -13,6 +13,13 @@
 /// inside IPv6), on port 80 or 443 only; the connection is made to the address that was looked at, so a name can't
 /// look public and then point inward. Redirects are followed here, four at most, each looked at the same way.
 ///
+/// **Never a page in a browser.** What comes back is another site's, served from the relay's own address, and on
+/// satellite.im that is the web app's own origin (tool/deploy-site.mjs sends /peek there). Shown as a page, a site's
+/// script would run as that origin and could read what the web app keeps (the audit of 2026-12-14). So a browser that
+/// says it is opening it as a page or a frame ([shownAsPage]) gets nothing, and every answer carries a policy that runs
+/// nothing and shows nothing ([policy]) and, for a page, is to be saved, not shown. The app reads it with a plain
+/// request, which none of this changes.
+///
 /// **What it keeps.** Nothing: no log of who asked for what, no copy of a page. Each place ([Hub.clientOf]) may ask
 /// [mostAMinute] times a minute, and [mostAtOnce] fetches run at once in all.
 library;
@@ -41,6 +48,19 @@ class Peek {
   static const pageMost = 512 * 1024, pictureMost = 8 << 20;
   static const userAgent = 'Mozilla/5.0 (compatible; UplinkLinkPreview/1.0)';
 
+  /// The policy every answer carries: in a sandbox of its own origin, with nothing run, loaded or framed.
+  static const policy = "sandbox; default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+  /// Whether a browser says it would show the answer as a page, or anything but read it ([picture]: or draw it): what
+  /// `Sec-Fetch-Dest` and `Sec-Fetch-Mode` say. A request without them (the app's own, or an older browser) is
+  /// answered, the [policy] keeping it from running.
+  static bool shownAsPage(HttpHeaders h, {required bool picture}) {
+    if (h.value('sec-fetch-mode')?.toLowerCase() == 'navigate') return true;
+    final dest = h.value('sec-fetch-dest')?.toLowerCase();
+    if (dest == null || dest == 'empty') return false;
+    return !(picture && dest == 'image');
+  }
+
   final Map<String, ({int minute, int count})> _asked = {};
   int _running = 0;
 
@@ -49,6 +69,9 @@ class Peek {
     final res = request.response;
     res.headers.set(HttpHeaders.cacheControlHeader, 'private, no-store');
     res.headers.set('x-content-type-options', 'nosniff');
+    res.headers.set('content-security-policy', policy);
+    res.headers.set('x-frame-options', 'DENY');
+    res.headers.set('referrer-policy', 'no-referrer');
     Future<void> refuse(int status) async {
       res.statusCode = status;
       await res.close();
@@ -57,6 +80,7 @@ class Peek {
     final picture = segments.length == 2 && segments[1] == 'picture';
     if (segments.length > 2 || (segments.length == 2 && !picture)) return refuse(HttpStatus.notFound);
     if (request.method != 'GET' && request.method != 'HEAD') return refuse(HttpStatus.methodNotAllowed);
+    if (shownAsPage(request.headers, picture: picture)) return refuse(HttpStatus.forbidden);
     final url = Uri.tryParse(request.uri.queryParameters['u'] ?? '');
     if (url == null || !_shapeOk(url)) return refuse(HttpStatus.badRequest);
     // The proxy's own line, the last (audit of 2026-12-11: read as one value, a request with two such lines threw and
@@ -69,6 +93,7 @@ class Peek {
       if (got == null) return refuse(HttpStatus.badGateway);
       res.statusCode = got.status;
       res.headers.set(HttpHeaders.contentTypeHeader, got.type);
+      if (!picture) res.headers.set('content-disposition', 'attachment; filename="preview.txt"');
       if (picture) res.headers.set(HttpHeaders.cacheControlHeader, 'private, max-age=3600');
       res.headers.contentLength = got.body.length;
       if (request.method == 'GET') res.add(got.body);
