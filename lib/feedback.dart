@@ -214,15 +214,14 @@ class Feedback {
     _all.add(now);
     final named = report.username;
     final username = named == null ? '' : (ownsName(id, named) ? '@$named' : '@$named (not verified)');
+    final String ticket;
     try {
       // Who sent it, by what stays theirs when the name changes (Matt, 2026-11-20: "tie users names to their accounts ...
       // so that we can give out bug bounties properly"): the install's id, which the admin page gives souls to, and its
       // account, which signing back in on another device or after a reinstall keeps. Only where they gave their name.
       final account = accountOf?.call(id);
       final reporter = named == null ? '' : 'Reporter: $username · Uplink id $id${account == null ? '' : ' · account $account'}';
-      final ticket = await file(report, username: username, reporter: reporter);
-      if (verbose) stdout.writeln('${now.toIso8601String()} feedback filed: $ticket');
-      return answer(HttpStatus.ok, {'ok': true, 'id': ticket});
+      ticket = await file(report, username: username, reporter: reporter);
     } on _NotionError catch (e) {
       stderr.writeln('${now.toIso8601String()} feedback not filed: Notion said ${e.status} ${e.words.length > 300 ? e.words.substring(0, 300) : e.words}');
       return answer(HttpStatus.badGateway, {'error': 'The feedback board didn\'t take it just now. Try again in a while.'});
@@ -230,6 +229,8 @@ class Feedback {
       stderr.writeln('${now.toIso8601String()} feedback not filed: $e');
       return answer(HttpStatus.badGateway, {'error': 'The feedback board couldn\'t be reached. Try again in a while.'});
     }
+    if (verbose) stdout.writeln('${now.toIso8601String()} feedback filed: $ticket');
+    return answer(HttpStatus.ok, {'ok': true, 'id': ticket});
   }
 
   /// The sender's id, where the request is signed by them, recently, and not seen before; null otherwise.

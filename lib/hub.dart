@@ -624,8 +624,14 @@ class Hub {
   static const _passPlaces = 10000, _passKnownMost = 10000;
 
   /// Where the installs that gave the right phrase are kept (`hub-pass.json`), each with [_passTag].
-  late final KeptLog? _passLog = dataDir == null || _pass == null ? null : KeptLog(File('${dataDir!.path}/hub-pass.json'));
+  late final KeptLog? _passLog = dataDir == null || _pass == null ? null : KeptLog(File('${dataDir!.path}/hub-pass.json'), now: _now);
   Timer? _passSaver;
+  bool _stopped = false;
+
+  /// Whether any metadata log (`hub-v2.json`, `hub-pass.json`, `homes.json`) is currently degraded after a write failure.
+  bool get persistenceDegraded => (_v2Log?.degraded ?? false) || (_passLog?.degraded ?? false) || (federation?.homes.degraded ?? false);
+  bool get v2Degraded => _v2Log?.degraded ?? false;
+  bool get passDegraded => _passLog?.degraded ?? false;
 
   /// Eight bytes that say which key an install was known under, and nothing of the key.
   late final String _passTag = hexOf(hmacSha256(_passKey!, utf8.encode('known')).sublist(0, 8));
@@ -675,7 +681,7 @@ class Hub {
     }
     if (had) return;
     _passLog?.set(id, _passTag);
-    if (_passLog != null) _passSaver ??= Timer(const Duration(seconds: 2), _savePass);
+    _scheduleSavePass();
   }
 
   void _loadPass() {
@@ -687,14 +693,27 @@ class Hub {
     while (_passKnown.length > _passKnownMost) {
       _passKnown.remove(_passKnown.keys.first);
     }
+    if (log.dirty) _scheduleSavePass();
   }
 
   Map<String, Object?> _allPass() => {for (final id in _passKnown.keys) id: _passTag};
 
-  void _savePass() {
+  void _scheduleSavePass() {
+    final log = _passLog;
+    if (log == null || _stopped || !log.dirty || _passSaver != null) return;
+    final rem = log.degraded ? log.retryRemaining : Duration.zero;
+    final delay = rem > const Duration(seconds: 2) ? rem : const Duration(seconds: 2);
+    _passSaver = Timer(delay, () => unawaited(_savePass()));
+  }
+
+  Future<bool> _savePass({bool respectBackoff = true}) async {
     _passSaver?.cancel();
     _passSaver = null;
-    unawaited(_passLog?.flush(standing: _passKnown.length, all: _allPass));
+    final log = _passLog;
+    if (log == null) return true;
+    final ok = await log.flush(standing: _passKnown.length, all: _allPass, respectBackoff: respectBackoff);
+    if (!_stopped && (!ok || log.dirty)) _scheduleSavePass();
+    return ok;
   }
 
   /// This hub runs inside someone's app (the app's lib/relay_host), not on a server: its hello says so (`"hosted":
@@ -866,7 +885,7 @@ class Hub {
 
   /// Where the keys kept are written (`hub-v2.json`): a log of what changed, appended as it changes, written whole
   /// again only off the event loop (kept_log.dart); none in memory.
-  late final KeptLog? _v2Log = dataDir == null ? null : KeptLog(File('${dataDir!.path}/hub-v2.json'));
+  late final KeptLog? _v2Log = dataDir == null ? null : KeptLog(File('${dataDir!.path}/hub-v2.json'), now: _now);
 
   /// Whether [id] has held a username here for [v2NameAge] or longer.
   bool _holdsAName(String id) {
@@ -884,7 +903,7 @@ class Hub {
     }
     if (had) return;
     _v2Log?.set(id, 1);
-    if (_v2Log != null) _v2Saver ??= Timer(const Duration(seconds: 2), _saveV2);
+    _scheduleSaveV2();
   }
 
   /// Whether one more key new to those kept may be added from the place [from] this hour ([newV2AnHour],
@@ -937,16 +956,38 @@ class Hub {
     for (final id in ids.length > maxSignsV2 ? ids.sublist(ids.length - maxSignsV2) : ids) {
       (_holdsAName(id) ? _v2Named : _v2Nameless)[id] = true;
     }
+    if (log.dirty) _scheduleSaveV2();
   }
 
   /// Every key kept, as the log writes them when it is written whole: those holding no name first.
   Map<String, Object?> _allV2() => {for (final id in [..._v2Nameless.keys, ..._v2Named.keys]) id: 1};
 
+  void _scheduleSaveV2() {
+    final log = _v2Log;
+    if (log == null || _stopped || !log.dirty || _v2Saver != null) return;
+    final rem = log.degraded ? log.retryRemaining : Duration.zero;
+    final delay = rem > const Duration(seconds: 2) ? rem : const Duration(seconds: 2);
+    _v2Saver = Timer(delay, () => unawaited(_saveV2()));
+  }
+
   /// Writes the keys kept that changed since: appended to the log, off the event loop (kept_log.dart).
-  void _saveV2() {
+  Future<bool> _saveV2({bool respectBackoff = true}) async {
     _v2Saver?.cancel();
     _v2Saver = null;
-    unawaited(_v2Log?.flush(standing: keptV2, all: _allV2));
+    final log = _v2Log;
+    if (log == null) return true;
+    final ok = await log.flush(standing: keptV2, all: _allV2, respectBackoff: respectBackoff);
+    if (!_stopped && (!ok || log.dirty)) _scheduleSaveV2();
+    return ok;
+  }
+
+  /// Flushes `hub-v2.json`, `hub-pass.json`, and federation `homes.json` immediately, waiting for in-flight writes.
+  Future<bool> flushPersistence() async {
+    final v2Ok = await _saveV2(respectBackoff: false);
+    final passOk = await _savePass(respectBackoff: false);
+    final fed = federation;
+    final homesOk = fed == null || !fed.on ? true : await fed.homes.save(respectBackoff: false);
+    return v2Ok && passOk && homesOk;
   }
 
   /// Who a connection is from, for counting what one place does ([newV2AnHour]): where it came through a proxy on this
@@ -1581,6 +1622,7 @@ class Hub {
 
   /// Loads what each part keeps on disk, and every ten minutes drops what has grown old here and in each of them.
   void start() {
+    _stopped = false;
     moves.load();
     handles?.load();
     _loadV2();
@@ -1612,6 +1654,7 @@ class Hub {
   /// Writes what each part keeps and closes every connection. Held and kept packets go with it, unless [keepHeld]
   /// keeps them on disk, where the next start reads them back.
   void stop() {
+    _stopped = true;
     // Read before federation stops: what waits for another relay lives in memory alone.
     final nothingInMemoryAlone = (federation?.waiting ?? 0) == 0;
     _sweeper?.cancel();
@@ -1641,6 +1684,38 @@ class Hub {
     }
     // After the connections: what was being handed over and not written is held again, and stays on the disk. The
     // start is carried over only where nothing held lived in memory alone (another relay's queue does).
+    _store?.close(since: nothingInMemoryAlone ? _started.millisecondsSinceEpoch : null);
+  }
+
+  /// Asynchronous shutdown that waits for any in-flight `KeptLog` writes/compactions to finish before closing.
+  Future<void> stopAsync() async {
+    _stopped = true;
+    final nothingInMemoryAlone = (federation?.waiting ?? 0) == 0;
+    _sweeper?.cancel();
+    _sweeper = null;
+    _roomChecker?.cancel();
+    _roomChecker = null;
+    for (final t in _refusalsHeld) {
+      t.cancel();
+    }
+    _refusalsHeld.clear();
+    _v2Saver?.cancel();
+    _v2Saver = null;
+    _passSaver?.cancel();
+    _passSaver = null;
+    await _v2Log?.close(standing: keptV2, all: _allV2);
+    await _passLog?.close(standing: _passKnown.length, all: _allPass);
+    moves.save();
+    handles?.save();
+    moves.flush();
+    pushes?.flush();
+    invites?.save();
+    words?.save();
+    accounts?.save();
+    await federation?.stopAsync();
+    for (final end in _here.values.expand((l) => l).toList()) {
+      end.ws.close(WebSocketStatus.goingAway);
+    }
     _store?.close(since: nothingInMemoryAlone ? _started.millisecondsSinceEpoch : null);
   }
 

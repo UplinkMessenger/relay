@@ -734,16 +734,21 @@ class StardustBridge {
     }
     if (!_room(_byAddress, Files.addressOf(r), perAddressAnHour, now)) return unread(HttpStatus.tooManyRequests, 'rate_limited');
     final bytes = <int>[];
+    var over = false;
     try {
       await for (final piece in r.timeout(const Duration(seconds: 15))) {
-        bytes.addAll(piece);
-        if (bytes.length > most) {
-          r.response.persistentConnection = false;
-          return refuse(HttpStatus.requestEntityTooLarge, 'too_large');
+        if (bytes.length + piece.length > most) {
+          over = true;
+          break;
         }
+        bytes.addAll(piece);
       }
     } catch (_) {
-      return refuse(HttpStatus.badRequest, 'bad_request');
+      if (!over) return refuse(HttpStatus.badRequest, 'bad_request');
+    }
+    if (over) {
+      r.response.persistentConnection = false;
+      return refuse(HttpStatus.requestEntityTooLarge, 'too_large');
     }
     final signed = utf8.encode(signedWords(r.uri.path, time, hexOf(sha256(bytes))));
     final said = hexOf(sha256([...key, ...signed]));

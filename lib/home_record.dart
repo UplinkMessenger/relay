@@ -228,9 +228,9 @@ String? canonicalHub(String address) {
 /// Of two records for one account the one [HomeRecord.order] believes is held, whoever gave it, and none past its end:
 /// nothing here is ever made by the relay.
 class HomeBook {
-  HomeBook({this.file, this.maxOwn = 20000, this.maxOthers = 10000, DateTime Function()? now})
+  HomeBook({this.file, this.maxOwn = 20000, this.maxOthers = 10000, DateTime Function()? now, KeptLog? log})
       : _now = now ?? DateTime.now,
-        _log = file == null ? null : KeptLog(file);
+        _log = log ?? (file == null ? null : KeptLog(file, now: now));
   final DateTime Function() _now;
 
   /// Where the relay's own people's records are kept; null keeps nothing across restarts. A log of what changed
@@ -255,8 +255,21 @@ class HomeBook {
   /// When [a] first gave their own record here, by this relay's clock; null where they haven't, or it has gone.
   DateTime? ownSince(String a) => _own.containsKey(a) ? _since[a] : null;
 
-  /// Whether anything kept across restarts has changed since it was last written.
-  bool dirty = false;
+  /// Whether anything kept across restarts has changed since it was last confirmed on disk.
+  bool _dirty = false;
+  int _dirtyGen = 0;
+  bool get dirty => _dirty || (_log?.dirty ?? false);
+  set dirty(bool value) {
+    _dirty = value;
+    if (value) _dirtyGen++;
+  }
+
+  /// Whether persisting the own-records log failed and has not yet recovered.
+  bool get degraded => _log?.degraded ?? false;
+  Object? get lastError => _log?.lastError;
+  int get consecutiveFailures => _log?.consecutiveFailures ?? 0;
+  DateTime? get nextRetryAt => _log?.nextRetryAt;
+  Duration get nextRetryDelay => _log?.retryRemaining ?? Duration.zero;
 
   /// How many records are held of each kind.
   int get own => _own.length;
@@ -371,19 +384,39 @@ class HomeBook {
   /// Every record of this relay's own people, as the log writes them when it is written whole.
   Map<String, Object?> _all() => {for (final a in _own.keys) a: _entry(a)};
 
-  /// Writes what changed: appended to the log, off the event loop.
-  Future<void> save() {
+  /// Writes what changed: appended to the log, off the event loop. Only clears [dirty] after disk confirmation.
+  Future<bool> save({bool respectBackoff = false}) async {
     final log = _log;
-    if (log == null || !dirty) return Future.value();
-    dirty = false;
-    return log.flush(standing: _own.length, all: _all);
+    if (log == null) return true;
+    if (!dirty) return !log.degraded;
+    final gen = _dirtyGen;
+    final ok = await log.flush(standing: _own.length, all: _all, respectBackoff: respectBackoff);
+    if (ok && !log.dirty && _dirtyGen == gen) _dirty = false;
+    return ok;
   }
 
   /// Writes what changed now, on this thread: as the relay stops.
-  void saveNow() {
+  bool saveNow() {
     final log = _log;
-    if (log == null) return;
-    log.flushNow(standing: _own.length, all: _all);
-    dirty = false;
+    if (log == null) {
+      _dirty = false;
+      return true;
+    }
+    final ok = log.flushNow(standing: _own.length, all: _all);
+    if (ok && !log.dirty) _dirty = false;
+    return ok;
+  }
+
+  /// Waits for any in-flight write to finish and flushes remaining changes on shutdown.
+  Future<bool> close() async {
+    final log = _log;
+    if (log == null) {
+      _dirty = false;
+      return true;
+    }
+    final gen = _dirtyGen;
+    final ok = await log.close(standing: _own.length, all: _all);
+    if (ok && !log.dirty && _dirtyGen == gen) _dirty = false;
+    return ok;
   }
 }

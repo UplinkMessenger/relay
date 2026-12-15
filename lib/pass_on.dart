@@ -105,8 +105,17 @@ class PassOn {
     _running++;
     if (place.isNotEmpty) _runningAt[place] = (_runningAt[place] ?? 0) + 1;
     try {
-      final got = await _send(to, body, mostOut).timeout(const Duration(seconds: 20));
-      if (got == null) return refuse(request, HttpStatus.badGateway);
+      Passed? got;
+      var timedOut = false;
+      try {
+        got = await _send(to, body, mostOut).timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        timedOut = true;
+      } catch (_) {}
+      if (got == null) {
+        await refuse(request, timedOut ? HttpStatus.gatewayTimeout : HttpStatus.badGateway);
+        return;
+      }
       final res = request.response;
       res.statusCode = got.status;
       res.headers.set(passHeader, what);
@@ -116,10 +125,6 @@ class PassOn {
       res.headers.contentLength = got.body.length;
       res.add(got.body);
       await res.close();
-    } on TimeoutException {
-      await refuse(request, HttpStatus.gatewayTimeout);
-    } catch (_) {
-      await refuse(request, HttpStatus.badGateway);
     } finally {
       _running--;
       if (place.isNotEmpty) {

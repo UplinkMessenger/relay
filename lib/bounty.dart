@@ -61,13 +61,21 @@ class Bounty {
     if (r.method != 'POST') return answer(HttpStatus.methodNotAllowed, {'error': 'A bounty is paid with POST.'});
     if (!on) return answer(HttpStatus.notFound, {'error': 'Not here.'});
     final bytes = <int>[];
+    var over = false;
     try {
       await for (final piece in r.timeout(const Duration(seconds: 15))) {
+        if (bytes.length + piece.length > most) {
+          over = true;
+          break;
+        }
         bytes.addAll(piece);
-        if (bytes.length > most) return answer(HttpStatus.requestEntityTooLarge, {'error': 'Too long to be a bounty.'});
       }
     } catch (_) {
-      return answer(HttpStatus.badRequest, {'error': 'It didn\'t arrive whole.'});
+      if (!over) return answer(HttpStatus.badRequest, {'error': 'It didn\'t arrive whole.'});
+    }
+    if (over) {
+      r.response.persistentConnection = false;
+      return answer(HttpStatus.requestEntityTooLarge, {'error': 'Too long to be a bounty.'});
     }
     if (!_signed(r, hexOf(sha256(bytes)))) return answer(HttpStatus.unauthorized, {'error': 'Not signed by the bounty key, or too old.'});
     final Map<String, dynamic> j;

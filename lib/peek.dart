@@ -89,8 +89,17 @@ class Peek {
     if (_running >= mostAtOnce) return refuse(HttpStatus.serviceUnavailable);
     _running++;
     try {
-      final got = await fetch(url, picture: picture).timeout(const Duration(seconds: 20));
-      if (got == null) return refuse(HttpStatus.badGateway);
+      ({int status, String type, Uint8List body})? got;
+      var timedOut = false;
+      try {
+        got = await fetch(url, picture: picture).timeout(const Duration(seconds: 20));
+      } on TimeoutException {
+        timedOut = true;
+      } catch (_) {}
+      if (got == null) {
+        await refuse(timedOut ? HttpStatus.gatewayTimeout : HttpStatus.badGateway);
+        return;
+      }
       res.statusCode = got.status;
       res.headers.set(HttpHeaders.contentTypeHeader, got.type);
       if (!picture) res.headers.set('content-disposition', 'attachment; filename="preview.txt"');
@@ -98,10 +107,6 @@ class Peek {
       res.headers.contentLength = got.body.length;
       if (request.method == 'GET') res.add(got.body);
       await res.close();
-    } on TimeoutException {
-      await refuse(HttpStatus.gatewayTimeout);
-    } catch (_) {
-      await refuse(HttpStatus.badGateway);
     } finally {
       _running--;
     }

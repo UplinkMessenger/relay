@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -9,6 +8,7 @@ import 'dart:typed_data';
 import 'circle_link.dart';
 import 'circle_relays.dart';
 import 'fed_dial.dart';
+import 'fed_rooms.dart';
 import 'handles.dart';
 import 'home_record.dart';
 import 'hop_link.dart';
@@ -16,6 +16,7 @@ import 'hub.dart';
 import 'manage_link.dart';
 import 'moves.dart';
 import 'p256.dart';
+import 'private_file.dart';
 import 'public_relays.dart';
 import 'rewards.dart';
 import 'sha256.dart';
@@ -346,7 +347,9 @@ class Federation {
     GrantCheck? grantCheck,
     WithdrawCheck? withdrawCheck,
     this.ownerOfRoom,
+    PrivateFile? privateFile,
   })  : _now = now ?? DateTime.now,
+        _privateFile = privateFile ?? PrivateFile.system,
         grantCheck = grantCheck ?? refuseGrants,
         withdrawCheck = withdrawCheck ?? refuseWithdraws,
         _random = random ?? Random.secure(),
@@ -354,6 +357,15 @@ class Federation {
         homes = homes ?? HomeBook(file: dataDir == null || config.mode == FedMode.off ? null : File('${dataDir.path}/homes.json'), now: now) {
     _dial = dial ?? this.guard.dial;
     hops = HopLinks(now: _now);
+    rooms = RoomConnections(
+      roomHome: config.roomHome,
+      isKept: (wire) => wire is _Link && _kept(wire),
+      now: _now,
+      random: _random,
+      tell: (wire, message) {
+        if (wire is _Link) _tell(wire, message);
+      },
+    );
     // Off, nothing at all: no key is made or read, and no file is touched.
     if (!on) return;
     _loadKey();
@@ -388,12 +400,16 @@ class Federation {
   /// The hops carried over this relay's links (hop_link.dart).
   late final HopLinks hops;
 
+  /// Room connection lifecycle over federated links (fed_rooms.dart).
+  late final RoomConnections rooms;
+
   /// On a circle relay: a connection to its own hub, for a hop that reaches it over a link (bin/relay.dart dials its
   /// own port; the app's hosted relay its own door). None, and hops for it are refused.
   Future<HopPipe> Function()? hopHere;
 
   /// Where `relay-key.json` and `homes.json` are kept; null keeps the key in memory and nothing across restarts.
   final Directory? dataDir;
+  final PrivateFile _privateFile;
   final FedConfig config;
   final bool verbose;
   final DateTime Function() _now;
@@ -500,9 +516,9 @@ class Federation {
   /// `[40][their connection's number here, 4][their name, 16][a byte of their device's length, then it][0 for words, 1
   /// for bytes][what their app said]`; that connection closed: `[42][its number, 4]`. Back, for that connection:
   /// `[41][its number, 4][0 or 1][what to say to it]`.
-  static const roomOut = 40;
-  static const roomBack = 41;
-  static const roomGone = 42;
+  static const roomOut = RoomConnections.roomOut;
+  static const roomBack = RoomConnections.roomBack;
+  static const roomGone = RoomConnections.roomGone;
 
   /// The longest `[40]` or `[41]` a link takes: what the hub reads from an app (Hub.maxMessage), with the frame's own
   /// bytes before it and a margin.
@@ -546,6 +562,12 @@ class Federation {
   late final List<int> key;
   late final String id;
 
+  /// Whether this relay's key is persisted on disk, and the reason where persisting it failed (e.g. insecure mode).
+  bool _keyPersisted = false;
+  String? _keyPersistError;
+  bool get keyPersisted => _keyPersisted;
+  String? get keyPersistError => _keyPersistError;
+
   File? get _keyFile => dataDir == null ? null : File('${dataDir!.path}/relay-key.json');
 
   /// Thirty-two bytes that are a private key: above nothing, below the curve's order.
@@ -582,63 +604,29 @@ class Federation {
     _scalar = scalar ?? _freshScalar();
     key = P256.publicOf(_scalar);
     id = Hub.nameOf(key);
+    _keyPersisted = !made && file != null;
+    _keyPersistError = null;
     if (made && file != null) {
       try {
         file.parent.createSync(recursive: true);
-        writePrivately(file, jsonEncode({'v': 1, 'id': id, 'key': base64Encode(key), 'scalar': hexOf(_scalar)}));
+        _privateFile.writeText(file, jsonEncode({'v': 1, 'id': id, 'key': base64Encode(key), 'scalar': hexOf(_scalar)}));
+        _keyPersisted = true;
       } catch (e) {
-        stderr.writeln('relay: relay-key.json could not be written (${'$e'.split('\n').first}); this relay\'s key lasts until it stops');
+        _keyPersisted = false;
+        _keyPersistError = '$e'.split('\n').first;
+        stderr.writeln('relay: relay-key.json could not be written securely ($_keyPersistError); this relay\'s key lasts until it stops');
       }
     }
   }
 
-  /// Writes [text] to [file] so that only the relay's own user can read it (mode 600): the file is made empty, its mode
-  /// set, and only then written. Nothing is changed for the rest of the process (inside the app, other threads' files
-  /// are made as they always were). Where the mode can't be set it is written anyway and said loudly, for the keeper to
-  /// set; on Windows a file has no such mode, and it is an ordinary file (docs/SELF_HOSTING.md says so).
-  static void writePrivately(File file, String text) {
-    final tmp = File('${file.path}.tmp');
-    if (tmp.existsSync()) tmp.deleteSync();
-    tmp.createSync();
-    if (!Platform.isWindows && !onlyOwner(tmp.path)) {
-      stderr.writeln('relay: WARNING: ${file.path} could not be made readable by this user alone (mode 600), and is written anyway: anyone who can read it can speak as this relay. Set its mode yourself (chmod 600).');
-    }
-    tmp.writeAsStringSync(text, flush: true);
-    tmp.renameSync(file.path);
-  }
+  /// Writes [text] to [file] only after restrictive owner-only permissions are enforced and verified on a temporary
+  /// file beside it (mode 600 on POSIX, owner-only NTFS ACL on Windows), then atomically replaces [file]. Refuses to
+  /// write secret bytes and preserves any existing [file] if protection cannot be guaranteed.
+  static void writePrivately(File file, String text, {PrivateFile writer = PrivateFile.system}) => writer.writeText(file, text);
 
-  /// Makes [path] readable and writable by its owner alone (mode 600), with the C library's own chmod or else the
-  /// program of that name; whether it is so now, by the file's own mode.
-  static bool onlyOwner(String path) {
-    bool done() {
-      try {
-        return FileStat.statSync(path).mode & 0x1ff == 0x180;
-      } catch (_) {
-        return false;
-      }
-    }
-
-    try {
-      final lib = ffi.DynamicLibrary.process();
-      final malloc = lib.lookupFunction<ffi.Pointer<ffi.Uint8> Function(ffi.IntPtr), ffi.Pointer<ffi.Uint8> Function(int)>('malloc');
-      final free = lib.lookupFunction<ffi.Void Function(ffi.Pointer<ffi.Uint8>), void Function(ffi.Pointer<ffi.Uint8>)>('free');
-      final chmod = lib.lookupFunction<ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Uint32), int Function(ffi.Pointer<ffi.Uint8>, int)>('chmod');
-      final bytes = utf8.encode(path);
-      final p = malloc(bytes.length + 1);
-      if (p.address != 0) {
-        p.asTypedList(bytes.length + 1)
-          ..setAll(0, bytes)
-          ..[bytes.length] = 0;
-        chmod(p, 0x180);
-        free(p);
-      }
-    } catch (_) {}
-    if (done()) return true;
-    try {
-      Process.runSync('chmod', ['600', path]);
-    } catch (_) {}
-    return done();
-  }
+  /// Makes [path] readable and writable by its owner alone (mode 600) on POSIX systems, verifying both the permission
+  /// change and resulting mode (refusing symlinks).
+  static bool onlyOwner(String path) => PrivateFile.onlyOwner(path);
 
   /// A signature of this relay's over [message], with a number of its own made for it and never used again.
   List<int> _sign(List<int> message) => P256.sign(_scalar, message, _freshScalar());
@@ -730,6 +718,21 @@ class Federation {
     _saver?.cancel();
     _saver = null;
     if (on) homes.saveNow();
+    _closeLinksOnStop();
+  }
+
+  /// Asynchronous shutdown that waits for in-flight `homes.json` writes to finish before closing links.
+  Future<void> stopAsync() async {
+    _stopped = true;
+    _ticker?.cancel();
+    _ticker = null;
+    _saver?.cancel();
+    _saver = null;
+    if (on) await homes.close();
+    _closeLinksOnStop();
+  }
+
+  void _closeLinksOnStop() {
     for (final hello in _hellosOut.toList()) {
       hello.done = true;
       hello.socket.close(WebSocketStatus.goingAway);
@@ -743,19 +746,30 @@ class Federation {
       l.socket.close(WebSocketStatus.goingAway);
       _lost(l);
     }
+    rooms.clear();
     for (final peer in _peers.values) {
       peer.dialling = false;
     }
   }
 
+  /// Whether persisting `homes.json` is currently degraded after a write failure.
+  bool get homesDegraded => homes.degraded;
+
   /// The records held may have changed: where they have, they are written to their file in two seconds, once for
-  /// everything that changes meanwhile.
+  /// everything that changes meanwhile, backing off automatically when persistence is degraded.
   void _changed() {
-    if (homes.file == null || !homes.dirty) return;
-    _saver ??= Timer(const Duration(seconds: 2), () {
+    if (homes.file == null || !homes.dirty || _stopped || _saver != null) return;
+    final rem = homes.degraded ? homes.nextRetryDelay : Duration.zero;
+    final delay = rem > const Duration(seconds: 2) ? rem : const Duration(seconds: 2);
+    _saver = Timer(delay, () {
       _saver = null;
-      unawaited(homes.save());
+      unawaited(_flushHomes());
     });
+  }
+
+  Future<void> _flushHomes() async {
+    final ok = await homes.save(respectBackoff: true);
+    if (!_stopped && (!ok || homes.dirty)) _changed();
   }
 
   // --- who may link ---------------------------------------------------------------------------------------------------
@@ -960,99 +974,25 @@ class Federation {
   /// space"). Now a grant is believed only where the owner it names is the one the Files space is kept for.
   String Function(String roomHash)? ownerOfRoom;
 
-  /// On a relay whose people's rooms are on another ([FedConfig.roomHome], where the Files spaces are too): the owner
-  /// that relay named for each room asked after, and when. Asked again once [roomOwnerFresh] old; where the rooms' relay
-  /// can't be asked (down, or from before it answered this), what it said in the last [roomOwnerKept] still stands, so
-  /// a circle relay that dials again meanwhile stays, and nothing new is believed.
-  final LinkedHashMap<String, ({String owner, DateTime at})> _roomOwners = LinkedHashMap();
-  final Map<int, Completer<Map?>> _ownerAsks = {};
-  int _ownerSeq = 0;
-  static const roomOwnerFresh = Duration(minutes: 10);
-  static const roomOwnerKept = Duration(days: 7);
-  static const roomOwnerWithin = Duration(seconds: 5);
-  static const roomOwnersMost = 4096;
+  static const roomOwnerFresh = RoomConnections.roomOwnerFresh;
+  static const roomOwnerKept = RoomConnections.roomOwnerKept;
+  static const roomOwnerWithin = RoomConnections.roomOwnerWithin;
+  static const roomOwnersMost = RoomConnections.roomOwnersMost;
 
-  /// The owner of each of [rooms] (room hashes): their Uplink id; '' where the circle has no Files space that says;
-  /// null where nobody can be asked now. On the rooms' relay (or a relay on its own) this relay's Files store says. On
-  /// any other, the rooms' relay is asked over the link kept with it (`{"fed": "room-owner", "q", "rooms": [...]}`,
-  /// answered `{"fed": "room-owner", "q", "owners": {<room>: <id or "">}}`), and only where it knows of no space does
-  /// this relay's own store say.
-  Future<Map<String, String?>> _ownersOf(Set<String> rooms) async {
-    final out = <String, String?>{};
-    if (rooms.isEmpty) return out;
-    final here = ownerOfRoom;
-    if (config.roomHome.isEmpty || _isSelfUrl(config.roomHome)) {
-      for (final r in rooms) {
-        out[r] = here?.call(r) ?? '';
-      }
-      return out;
-    }
-    final now = _now();
-    final ask = <String>[];
-    for (final r in rooms) {
-      final had = _roomOwners[r];
-      if (had != null && now.difference(had.at) < roomOwnerFresh) {
-        out[r] = had.owner;
-      } else {
-        ask.add(r);
-      }
-    }
-    if (ask.isNotEmpty) {
-      final link = _homeLink;
-      Map? said;
-      if (link != null) {
-        final q = _ownerSeq = (_ownerSeq + 1) & 0x7fffffff;
-        final answer = _ownerAsks[q] = Completer<Map?>();
-        _tell(link, {'fed': 'room-owner', 'q': q, 'rooms': ask});
-        said = await answer.future.timeout(roomOwnerWithin, onTimeout: () => null);
-        _ownerAsks.remove(q);
-      }
-      final at = _now();
-      for (final r in ask) {
-        final o = said?[r];
-        if (o is String && _hex(o, 32)) {
-          _roomOwners.remove(r);
-          _roomOwners[r] = (owner: o, at: at);
-          out[r] = o;
-        } else if (o == '') {
-          // No space says: not remembered, so rooms anyone can make up never push out what is known of real ones.
-          _roomOwners.remove(r);
-          out[r] = '';
-        } else {
-          // Not said: what it said within the week stands; else nobody knows.
-          final had = _roomOwners[r];
-          out[r] = had != null && at.difference(had.at) < roomOwnerKept ? had.owner : null;
-        }
-      }
-      while (_roomOwners.length > roomOwnersMost) {
-        _roomOwners.remove(_roomOwners.keys.first);
-      }
-    }
-    // A circle whose space the rooms' relay doesn't keep: this relay's own store, where it keeps one.
-    if (here != null) {
-      for (final r in rooms) {
-        if (out[r] == '') out[r] = here(r);
-      }
-    }
-    return out;
-  }
+  /// The owner of each of [rooms] (room hashes): delegated to [RoomConnections.ownersOf].
+  Future<Map<String, String?>> _ownersOf(Set<String> roomHashes) => rooms.ownersOf(
+        roomHashes,
+        localOwner: ownerOfRoom,
+        isSelfRoomHome: config.roomHome.isNotEmpty && _isSelfUrl(config.roomHome),
+      );
 
-  /// A relay this one keeps linked asks whose some rooms are ([_ownersOf]): answered from this relay's Files store, for
-  /// as many as one circle relay may show grants for.
-  void _ownersAsked(_Link link, Map m) {
-    final q = m['q'], rooms = m['rooms'];
-    if (q is! int || rooms is! List || !_kept(link)) return;
-    final here = ownerOfRoom;
-    link.used = _now();
-    _tell(link, {
-      'fed': 'room-owner',
-      'q': q,
-      'owners': {
-        for (final r in rooms.take(max(32, config.circleLimits.grantsEach)))
-          if (r is String && _hex(r, 64)) r: here?.call(r) ?? '',
-      },
-    });
-  }
+  /// A relay this one keeps linked asks whose some rooms are ([_ownersOf]): delegated to [RoomConnections.ownersAsked].
+  void _ownersAsked(_Link link, Map m) => rooms.ownersAsked(
+        link,
+        m,
+        localOwner: ownerOfRoom,
+        maxRooms: max(32, config.circleLimits.grantsEach),
+      );
 
   /// Whether [named], the owner a grant names, is the circle's whose Files space is kept for [owner]: the same id, or
   /// the id that owner has since moved to (a circle handed to its owner's new keys names the new id in its grants,
@@ -2776,7 +2716,7 @@ class Federation {
       if (_strangerMoves.contains(e.o)) continue;
       _tell(link, {'fed': 'move', 'entry': e.toJson()..remove('holder')});
     }
-    if (config.roomHome.isNotEmpty && link.url == config.roomHome) onRoomHome();
+    rooms.linked(link);
     for (final peer in _peers.values.toList()) {
       if (identical(_linkFor(peer), link)) _pump(peer);
     }
@@ -2788,8 +2728,7 @@ class Federation {
     hops.gone(link);
     _publicLost(link);
     _say('link with ${link.id.substring(0, 6)} closed');
-    onGuestsGone(link.n);
-    if (config.roomHome.isNotEmpty && link.url == config.roomHome) onRoomHome();
+    rooms.lost(link);
     // What was on it unanswered waits again, and goes by the next link.
     for (final out in link.flying.values) {
       out.flying = null;
@@ -2963,169 +2902,50 @@ class Federation {
     _linked(link);
   }
 
-  // --- rooms kept on one relay ([FedConfig.roomHome]) ----------------------------------------------------------------
+  // --- rooms kept on one relay ([FedConfig.roomHome], delegated to [rooms] / fed_rooms.dart) ------------------------
 
   /// Told by the hub: on the rooms' relay, what a connection on another relay said about rooms (by that relay's link's
   /// number and the connection's there) and that it closed, and that a link with such a relay closed; on the relay
   /// someone is on, what the rooms' relay says back to one of its connections, and that the link to it came or went.
-  void Function(int link, int u, String id, String device, Object data) onGuest = (_, _, _, _, _) {};
-  void Function(int link, int u) onGuestGone = (_, _) {};
-  void Function(int link) onGuestsGone = (_) {};
-  void Function(int u, Object data) onRoomBack = (_, _) {};
-  void Function() onRoomHome = () {};
+  void Function(int link, int u, String id, String device, Object data) get onGuest => rooms.onGuest;
+  set onGuest(void Function(int link, int u, String id, String device, Object data) fn) => rooms.onGuest = fn;
 
-  /// The open link to the rooms' relay, the newest; null where there is none, or none is up.
-  _Link? get _homeLink {
-    if (config.roomHome.isEmpty) return null;
-    for (final l in _links.reversed) {
-      if (l.url == config.roomHome && l.socket.isOpen) return l;
-    }
-    return null;
-  }
+  void Function(int link, int u) get onGuestGone => rooms.onGuestGone;
+  set onGuestGone(void Function(int link, int u) fn) => rooms.onGuestGone = fn;
+
+  void Function(int link) get onGuestsGone => rooms.onGuestsGone;
+  set onGuestsGone(void Function(int link) fn) => rooms.onGuestsGone = fn;
+
+  void Function(int u, Object data) get onRoomBack => rooms.onRoomBack;
+  set onRoomBack(void Function(int u, Object data) fn) => rooms.onRoomBack = fn;
+
+  void Function() get onRoomHome => rooms.onRoomHome;
+  set onRoomHome(void Function() fn) => rooms.onRoomHome = fn;
 
   /// Whether this relay's people's rooms are on another relay that is linked now: what they say of rooms goes there.
-  bool get roomsAway => _homeLink != null;
+  bool get roomsAway => rooms.roomsAway;
 
   /// The number of the link to the rooms' relay a connection signing in now goes there over; null where none is up.
-  ///
-  /// Two relays that keep each other each dial the other, so there are two links between them, made at different
-  /// moments and lost at different moments. The rooms' relay holds a connection under the link it first spoke over
-  /// ([onGuest]), so everything a connection says goes over that one link for as long as it is connected ([roomTo]), and
-  /// the hub closes it where that link goes ([homeLinkOpen]). Before, each word went over whichever link was newest: a
-  /// second link made after someone joined took what they said to the rooms' relay as a stranger in no room, and it
-  /// reached nobody, while they went on hearing the room (Matt, 2026-12-07: "sending messages in general on one device
-  /// from NJ relay and not seeing it show up on another device on the NJ relay").
-  int? get homeLinkNumber => _homeLink?.n;
+  int? get homeLinkNumber => rooms.homeLinkNumber;
 
   /// Whether the link numbered [n] is one to the rooms' relay and up.
-  bool homeLinkOpen(int n) => config.roomHome.isNotEmpty && _links.any((l) => l.n == n && l.url == config.roomHome && l.socket.isOpen);
-
-  _Link? _homeLinkNumbered(int n) {
-    if (config.roomHome.isEmpty) return null;
-    for (final l in _links) {
-      if (l.n == n && l.url == config.roomHome && l.socket.isOpen) return l;
-    }
-    return null;
-  }
+  bool homeLinkOpen(int n) => rooms.homeLinkOpen(n);
 
   /// Whether the link numbered [n] is up, for a connection on it ([onGuest]).
-  bool guestLinkOpen(int n) => _links.any((l) => l.n == n && l.socket.isOpen);
+  bool guestLinkOpen(int n) => rooms.guestLinkOpen(n);
 
-  /// How the words that open a connection on the rooms' relay begin (hub.dart writes them, `present` first).
-  static const _present = '{"present":true';
-
-  /// What stands for [place] in what this relay says to the rooms' relay: 16 hex digits of the SHA-256 of a secret made
-  /// as this relay starts, then the place. The same place gives the same mark until this relay starts again; nobody
-  /// without the secret can tell which address it is, or try addresses against it.
-  String placeMark(String place) => hexOf(sha256([..._placeSecret, ...utf8.encode(place)]).sublist(0, 8));
-  late final List<int> _placeSecret = [for (var i = 0; i < 32; i++) _random.nextInt(256)];
-
-  static List<int> _said(Object data) => data is String ? [0, ...utf8.encode(data)] : [1, ...(data as List<int>)];
-  static Object? _unsaid(List<int> bytes) {
-    if (bytes.isEmpty) return null;
-    if (bytes[0] == 1) return Uint8List.fromList(bytes.sublist(1));
-    try {
-      return bytes[0] == 0 ? utf8.decode(bytes.sublist(1)) : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static List<int> _u(int u) => [(u >> 24) & 255, (u >> 16) & 255, (u >> 8) & 255, u & 255];
-  static int _uOf(List<int> b) => (b[1] << 24) | (b[2] << 16) | (b[3] << 8) | b[4];
+  /// What stands for [place] in what this relay says to the rooms' relay.
+  String placeMark(String place) => rooms.placeMark(place);
 
   /// What the connection numbered [u] here ([id], its [device]) said about rooms, sent to the rooms' relay over the
   /// link numbered [over], the one it signed in over ([homeLinkNumber]). False where that link is gone.
-  ///
-  /// [place] is the place that connection is counted by here ([Hub.placeOf]). The rooms' relay sees every such
-  /// connection as coming from this relay, and so could hold none of them to what one place may do there (audit of
-  /// 2026-12-11): what opens the connection there (`{"present": true, ...}`) carries `g`, [placeMark] of the place, so
-  /// the rooms' relay can tell this relay's places apart without learning anyone's address. A rooms' relay from before
-  /// reads past it.
-  bool roomTo(int u, String id, String device, Object data, {required int over, String place = ''}) {
-    final link = _homeLinkNumbered(over);
-    if (link == null) return false;
-    final dev = utf8.encode(device);
-    if (dev.length > 255) return false;
-    if (place.isNotEmpty && data is String && data.startsWith(_present) && data.length <= 4096) {
-      try {
-        data = jsonEncode({...(jsonDecode(data) as Map), 'g': placeMark(place)});
-      } catch (_) {}
-    }
-    try {
-      link.socket.add(Uint8List.fromList([roomOut, ..._u(u), ..._unhex(id), dev.length, ...dev, ..._said(data)]));
-      link.used = _now();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  bool roomTo(int u, String id, String device, Object data, {required int over, String place = ''}) => rooms.roomTo(u, id, device, data, over: over, place: place);
 
   /// The connection numbered [u] here closed: the rooms' relay lets it go.
-  void roomEnded(int u, {required int over}) {
-    final link = _homeLinkNumbered(over);
-    if (link == null) return;
-    try {
-      link.socket.add(Uint8List.fromList([roomGone, ..._u(u)]));
-    } catch (_) {}
-  }
+  void roomEnded(int u, {required int over}) => rooms.roomEnded(u, over: over);
 
   /// Says [data] to the connection numbered [u] on the relay linked by link [n].
-  void roomBackTo(int n, int u, Object data) {
-    for (final l in _links) {
-      if (l.n != n || !l.socket.isOpen) continue;
-      try {
-        l.socket.add(Uint8List.fromList([roomBack, ..._u(u), ..._said(data)]));
-        l.used = _now();
-      } catch (_) {}
-      return;
-    }
-  }
-
-  /// A room frame on [link]: from a relay this one keeps linked (its people's rooms are here), or back from the rooms'
-  /// relay. From anyone else it is passed over: a relay that proves only its key could say anyone is anyone.
-  void _roomFrame(_Link link, List<int> data) {
-    if (data.length < 5) return;
-    final u = _uOf(data);
-    if (data[0] == roomBack) {
-      if (config.roomHome.isEmpty || link.url != config.roomHome) return;
-      final said = _unsaid(data.sublist(5));
-      if (said != null) onRoomBack(u, said);
-      return;
-    }
-    if (!_kept(link)) return;
-    link.used = _now();
-    if (data[0] == roomGone) return onGuestGone(link.n, u);
-    if (data.length < 22) return;
-    final id = hexOf(data.sublist(5, 21));
-    final len = data[21];
-    if (data.length < 22 + len) return;
-    String device;
-    try {
-      device = utf8.decode(data.sublist(22, 22 + len));
-    } catch (_) {
-      return;
-    }
-    final said = _unsaid(data.sublist(22 + len));
-    if (said == null) return;
-    // Where it is from, for the hub to count it by: the relay it is on, then the mark that relay gave its place
-    // (`g`, in the words that open the connection: [roomTo]); nothing after the `|` where it gave none (a relay from
-    // before, or words that open nothing), which the hub takes as a place it doesn't know.
-    var place = '${link.id}|';
-    if (said is String && said.startsWith(_present) && said.length <= 4096) {
-      try {
-        final g = (jsonDecode(said) as Map)['g'];
-        if (_hex(g, 16)) place = '${link.id}|$g';
-      } catch (_) {}
-    }
-    // A hub that takes the place takes it by name (`{String place}`); one from before is told as before.
-    final told = onGuest;
-    if (told is void Function(int, int, String, String, Object, {String place})) {
-      told(link.n, u, id, device, said, place: place);
-    } else {
-      told(link.n, u, id, device, said);
-    }
-  }
+  void roomBackTo(int n, int u, Object data) => rooms.roomBackTo(n, u, data);
 
   // --- what a linked relay says ---------------------------------------------------------------------------------------
 
@@ -3165,7 +2985,7 @@ class Federation {
       // Before the packet: the kind (1 byte), its number (4), who it is for and from (16 each), 37 in all; a `[6]`
       // has the name of the relay linked to this one (16) after them.
       if (data[0] == toRelay) return _took(link, data, 37, null);
-      if (data[0] == roomOut || data[0] == roomGone || data[0] == roomBack) return _roomFrame(link, data);
+      if (data[0] == roomOut || data[0] == roomGone || data[0] == roomBack) return rooms.frame(link, data);
       if (data[0] == toRelayVia && data.length > 53) return _took(link, data, 53, hexOf(data.sublist(37, 53)));
       if ((data[0] == HopLinks.hopData || data[0] == HopLinks.hopAck) && _carriesHops(link)) return hops.frame(link, data);
       return;
@@ -3200,8 +3020,7 @@ class Federation {
         // Whose a circle's room is (audit of 2026-12-11, M3): asked of the rooms' relay by a relay it keeps, or its
         // answer to what this relay asked it.
         if (m['rooms'] != null) return _ownersAsked(link, m);
-        final owners = m['owners'];
-        if (config.roomHome.isNotEmpty && link.url == config.roomHome && owners is Map) _ownerAsks.remove(m['q'])?.complete(owners);
+        rooms.ownerAnswered(link, m);
       case 'move':
         // A move another relay took. From one this relay keeps linked (Uplink's own), all of it as it says; from any
         // other, its statements alone, under that relay's count of records (each costs two signatures checked).
@@ -3710,7 +3529,7 @@ class _Target {
 }
 
 /// A link with another relay, proven: whichever of the two dialled.
-class _Link implements HopWire {
+class _Link implements HopWire, RoomWire {
   _Link(this.socket, this.id, this.key, this.url, this.used, {required this.outbound, this.standing = false, this.isVia = false, this.circle = false}) : n = ++_made;
   final HubSocket socket;
 
@@ -3720,6 +3539,8 @@ class _Link implements HopWire {
   bool get isOpen => socket.isOpen;
   @override
   bool get dialler => outbound;
+  @override
+  void touch(DateTime now) => used = now;
 
   /// A circle relay that stays while it shows a good grant, and those grants by the circle's room hash (on the
   /// official relay it dialled).

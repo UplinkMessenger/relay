@@ -30,12 +30,14 @@ import 'dart:math';
 import 'eip712.dart';
 import 'keccak.dart';
 import 'secp256k1.dart';
+import 'stardust_hold_store.dart';
 import 'stardust_v2.dart';
 
 class StardustHoldConfig {
   StardustHoldConfig({
     required this.holdKey,
     required String treasury,
+    this.recoveryDir,
     this.feeBps = 500,
     this.refundAfter = const Duration(days: 7),
     this.tipMin = 1,
@@ -52,6 +54,10 @@ class StardustHoldConfig {
   /// The hold wallet's key (never logged or said), and where the fee goes.
   final List<int> holdKey;
   final String treasury;
+
+  /// Optional separate directory (e.g. on another volume) for private emergency recovery records when the primary
+  /// data directory cannot be written (`GHOST_STARDUST_HOLD_RECOVERY_DIR`).
+  final String? recoveryDir;
 
   /// Uplink's share of a tip and of a kept first message, in hundredths of a percent (CirclePass's 5%).
   final int feeBps;
@@ -98,7 +104,8 @@ class StardustHoldConfig {
         // Not a key of this kind (a push certificate, say): nothing to compare.
       }
     }
-    return StardustHoldConfig(holdKey: key, treasury: treasury);
+    final recoveryDir = (env['GHOST_STARDUST_HOLD_RECOVERY_DIR'] ?? '').trim();
+    return StardustHoldConfig(holdKey: key, treasury: treasury, recoveryDir: recoveryDir.isEmpty ? null : recoveryDir);
   }
 }
 
@@ -112,13 +119,18 @@ class StardustHold implements StardustKinds, HoldWatch {
     required this.holdsAName,
     this.usernameOf,
     this.dataDir,
+    Directory? recoveryDir,
+    StardustHoldStore? store,
     this.say,
     this.tell,
     this.paused,
+    void Function(String line)? log,
     DateTime Function()? now,
     Random? random,
   }) : _now = now ?? DateTime.now,
        _random = random ?? Random.secure(),
+       _logSink = log,
+       _store = store ?? StardustHoldStore(dataDir: dataDir, recoveryDir: recoveryDir ?? (config.recoveryDir == null ? null : Directory(config.recoveryDir!))),
        token = token.toLowerCase();
 
   final StardustHoldConfig config;
@@ -141,6 +153,8 @@ class StardustHold implements StardustKinds, HoldWatch {
 
   final DateTime Function() _now;
   final Random _random;
+  final void Function(String line)? _logSink;
+  final StardustHoldStore _store;
 
   static final BigInt unit = StardustV2.unit;
   static final _hex64 = RegExp(r'^[0-9a-f]{64}$');
@@ -151,92 +165,373 @@ class StardustHold implements StardustKinds, HoldWatch {
   /// The ERC-20 call that pays out.
   static final List<int> transferSelector = keccak256(utf8.encode('transfer(address,uint256)')).sublist(0, 4);
 
-  // Kept in stardust_hold.json.
-  final List<Map<String, Object?>> _tips = [];
+  // Kept split on disk: active DMs, payouts, and pending tip receipt outbox in stardust_hold.json; historical tip
+  // receipts in stardust_hold_tips.jsonl; DM prices in stardust_hold_prices.json.
+  final Map<String, Map<String, Object?>> _tipsById = {};
+  final Map<String, Map<String, Object?>> _pendingTips = {};
+  final Map<String, List<Map<String, Object?>>> _recentTipsBySender = {};
   final Map<String, Map<String, Object?>> _dms = {};
   final Map<String, Map<String, Object?>> _payouts = {};
+  final Map<String, Set<String>> _payoutKeysByTx = {};
   final Map<String, int> _prices = {};
   bool _loaded = false, _broken = false;
 
-  /// The last save failed (the disk full, say): nothing is signed or sent until one succeeds, so no payment goes out
-  /// whose hash isn't on disk.
+  /// The last active-state save failed (the disk full, say): nothing is signed or sent until one succeeds, so no
+  /// payment goes out whose hash isn't on disk.
   bool _unsaved = false;
 
-  /// Payments that came in while the hold couldn't book them ([done] while [_broken]): written to
-  /// stardust_hold_unbooked.jsonl for a person, and counted in [info].
+  /// Pending persistence flags for expired cleanup, prices, tips, and legacy single-file migration.
+  bool _stateDirty = false;
+  bool _pricesUnsaved = false;
+  bool _tipsDirty = false;
+  bool _tipsSaveLogged = false;
+  bool _legacyTipsInState = false;
+  bool _legacyPricesInState = false;
+
+  /// Payments that came in while the hold couldn't book them ([done] while [_broken]): written to the private
+  /// emergency recovery journal (`stardust_hold_unbooked.jsonl`) for a person, and counted in [info].
   int _unbooked = 0;
+
+  /// Emergency recovery channel failure state (when no private recovery target could be written durably).
+  bool _recoveryFailed = false;
+  int _recoveryFailures = 0;
+  String? _lastSavedUnsavedSignature;
+  final List<String> _pendingRecoveryLines = [];
+  static const maxPendingRecovery = 1000;
 
   /// How many times a payout the chain reverted is signed afresh, and how long before each next try.
   static const maxTries = 3;
   static const retryAfter = [Duration(minutes: 1), Duration(minutes: 10)];
 
-  File? get _file => dataDir == null ? null : File('${dataDir!.path}/stardust_hold.json');
+  /// Storage counters and recovery state, for diagnostics and tests.
+  StardustHoldStore get store => _store;
 
   @override
   String get address => config.address;
 
   bool get on => !_broken;
 
-  void load() {
-    if (_loaded) return;
-    _loaded = true;
-    final f = _file;
-    if (f == null || !f.existsSync()) return;
-    try {
-      final j = jsonDecode(f.readAsStringSync()) as Map;
-      _tips.addAll([for (final t in j['tips'] as List? ?? const []) (t as Map).cast<String, Object?>()]);
-      (j['dms'] as Map? ?? const {}).forEach((k, v) => _dms[k as String] = (v as Map).cast<String, Object?>());
-      (j['payouts'] as Map? ?? const {}).forEach((k, v) => _payouts[k as String] = (v as Map).cast<String, Object?>());
-      (j['prices'] as Map? ?? const {}).forEach((k, v) => _prices[k as String] = (v as num).toInt());
-      // Left sending by a stop before its transaction was written down (signed, not sent): nothing can have gone,
-      // but nothing says so for certain either, so it is left for a person. One written down goes on by itself.
-      for (final p in _payouts.values) {
-        if (p['state'] == 'sending' && p['raw'] == null) {
-          p['state'] = 'stuck';
-          stderr.writeln('stardust hold: a payment of ${p['amount']} to ${p['to']} was left half sent: look at it by hand');
-        }
-      }
-    } catch (e) {
-      // Paid twice or not at all are both worse than waiting: off until a person puts it right.
-      _broken = true;
-      stderr.writeln('stardust hold: stardust_hold.json could not be read ($e): tips and paid first messages are off');
+  void _log(String line) => (_logSink ?? stderr.writeln)(line);
+
+  void _indexTip(Map<String, Object?> tip, {required int now}) {
+    final id = tip['id'] as String;
+    _tipsById[id] = tip;
+    final from = tip['from'];
+    final at = tip['at'];
+    if (from is String && at is int && now - at <= Duration.millisecondsPerDay) {
+      (_recentTipsBySender[from] ??= []).add(tip);
     }
   }
 
-  /// Writes everything down: whether it was (never throws; [_unsaved] while it can't be).
-  bool _save() {
-    final f = _file;
-    if (f == null || _broken) return true;
+  void _indexPayout(String key, Map<String, Object?> p) {
+    final tx = p['tx'];
+    if (tx is String) (_payoutKeysByTx[tx.toLowerCase()] ??= {}).add(key);
+    final was = p['was'];
+    if (was is List) {
+      for (final old in was) {
+        if (old is String) (_payoutKeysByTx[old.toLowerCase()] ??= {}).add(key);
+      }
+    }
+  }
+
+  void _deindexPayoutTx(String key, String? tx) {
+    if (tx == null) return;
+    final lower = tx.toLowerCase();
+    final set = _payoutKeysByTx[lower];
+    if (set == null) return;
+    set.remove(key);
+    if (set.isEmpty) _payoutKeysByTx.remove(lower);
+  }
+
+  void _deindexPayout(String key, Map<String, Object?> p) {
+    _deindexPayoutTx(key, p['tx'] as String?);
+    final was = p['was'];
+    if (was is List) {
+      for (final old in was) {
+        if (old is String) _deindexPayoutTx(key, old);
+      }
+    }
+  }
+
+  void load() {
+    if (_loaded) return;
+    _loaded = true;
+    if (dataDir == null) return;
     try {
-      final tmp = File('${f.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode({'tips': _tips, 'dms': _dms, 'payouts': _payouts, 'prices': _prices}));
-      tmp.renameSync(f.path);
+      final loaded = _store.load();
+      final now = _ms;
+      _legacyTipsInState = loaded.legacyTipsInState;
+      _legacyPricesInState = loaded.legacyPricesInState;
+
+      var droppedExpiredTips = false;
+      for (final t in loaded.tips) {
+        final id = t['id'];
+        final at = t['at'];
+        if (id is! String || at is! int) continue;
+        if (now - at > tipKept.inMilliseconds) {
+          droppedExpiredTips = true;
+          continue;
+        }
+        _indexTip(t, now: now);
+      }
+
+      var droppedExpiredState = false;
+      for (final t in loaded.pendingTips) {
+        final id = t['id'] as String;
+        final at = t['at'] as int;
+        if (now - at > tipKept.inMilliseconds) {
+          droppedExpiredState = true;
+          continue;
+        }
+        if (!_tipsById.containsKey(id)) {
+          _indexTip(t, now: now);
+        }
+        if (!loaded.logTipIds.contains(id)) {
+          _pendingTips[id] = t;
+        }
+      }
+      if (droppedExpiredTips || loaded.duplicateTipsInLog || loaded.truncatedTipsTail) {
+        _tipsDirty = true;
+      }
+
+      loaded.dms.forEach((k, d) {
+        final ended = d['ended'];
+        if (d['state'] != 'held' && ended is int && now - ended > dmKept.inMilliseconds) {
+          droppedExpiredState = true;
+          return;
+        }
+        _dms[k] = d;
+      });
+
+      // Left sending by a stop before its transaction was written down (signed, not sent): nothing can have gone,
+      // but nothing says so for certain either, so it is left for a person. One written down goes on by itself.
+      loaded.payouts.forEach((k, p) {
+        final doneAt = p['doneAt'];
+        if (p['state'] == 'done' && doneAt is int && now - doneAt > dmKept.inMilliseconds) {
+          droppedExpiredState = true;
+          return;
+        }
+        if (p['state'] == 'sending' && p['raw'] == null) {
+          p['state'] = 'stuck';
+          droppedExpiredState = true;
+          _log('stardust hold: payout ${p['key']} was left half sent: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
+        }
+        _payouts[k] = p;
+        _indexPayout(k, p);
+      });
+
+      _prices.addAll(loaded.prices);
+      if (droppedExpiredState) _stateDirty = true;
+
+      // Resume any tip receipts interrupted between state snapshot and tips log append, and repair any truncated tail.
+      if (_pendingTips.isNotEmpty || loaded.truncatedTipsTail) {
+        _flushPendingTips();
+      }
+    } catch (e) {
+      // Paid twice or not at all are both worse than waiting: off until a person puts it right.
+      _tipsById.clear();
+      _pendingTips.clear();
+      _recentTipsBySender.clear();
+      _dms.clear();
+      _payouts.clear();
+      _payoutKeysByTx.clear();
+      _prices.clear();
+      _broken = true;
+      _log('stardust hold: storage could not be read (${safeHoldError(e)}): tips and paid first messages are off');
+    }
+  }
+
+  /// Writes active monetary state (`dms`, `payouts`, and any unpublished `pendingTips` outbox) to `stardust_hold.json`:
+  /// whether it succeeded (never throws; [_unsaved] while it can't be). Legacy `tips` and `prices` are only dropped
+  /// from `stardust_hold.json` once safely persisted in their dedicated files.
+  bool _saveState() {
+    if (_store.stateFile == null || _broken) return true;
+    List<Map<String, Object?>>? keepLegacyTips;
+    if (_legacyTipsInState) {
+      if (_pendingTips.isNotEmpty) {
+        // Keep legacy tips in state until state (with new payouts + pendingTips) is committed first.
+        keepLegacyTips = [for (final t in _tipsById.values) if (!_pendingTips.containsKey(t['id'])) t];
+      } else if (_tipsById.isNotEmpty || _tipsDirty) {
+        if (_saveTips()) {
+          _legacyTipsInState = false;
+        } else {
+          keepLegacyTips = _tipsById.values.toList();
+        }
+      }
+    }
+    Map<String, int>? keepLegacyPrices;
+    if (_legacyPricesInState) {
+      if (_prices.isNotEmpty) {
+        if (_savePrices()) {
+          _legacyPricesInState = false;
+        } else {
+          keepLegacyPrices = _prices;
+        }
+      }
+    }
+    try {
+      _store.saveState(
+        dms: _dms,
+        payouts: _payouts,
+        pendingTips: _pendingTips.isEmpty ? null : _pendingTips.values.toList(),
+        includeLegacyTips: keepLegacyTips,
+        includeLegacyPrices: keepLegacyPrices,
+      );
+      if (keepLegacyTips == null) _legacyTipsInState = false;
+      if (keepLegacyPrices == null) _legacyPricesInState = false;
       _unsaved = false;
+      _stateDirty = false;
+      _lastSavedUnsavedSignature = null;
+      _flushPendingRecovery();
       return true;
     } catch (e) {
-      if (!_unsaved) stderr.writeln('stardust hold: stardust_hold.json could not be written ($e): nothing is paid out until it can be');
+      if (!_unsaved) _log('stardust hold: stardust_hold.json could not be written (${safeHoldError(e)}): nothing is paid out until it can be');
       _unsaved = true;
-      // What a stop now would lose, written down apart at once (security review): every payout not landed and every
-      // first message held, for a person to put right should the relay stop before a save succeeds.
-      _unbookedPayment({
-        'unsaved': true,
-        'at': _ms,
-        'payouts': [for (final p in _payouts.values) if (p['state'] != 'done') p],
-        'dms': [for (final d in _dms.values) if (d['state'] == 'held') d],
-      }, count: false);
+      // What a stop now would lose, written down apart at once (security review): every payout not landed, every
+      // first message held, and any unsaved pending tip receipts, to the private emergency recovery file (never logs).
+      final openPayouts = [for (final p in _payouts.values) if (p['state'] != 'done') p];
+      final heldDms = [for (final d in _dms.values) if (d['state'] == 'held') d];
+      final pendingTips = _pendingTips.values.toList();
+      final signature = jsonEncode({
+        'payouts': openPayouts,
+        'dms': heldDms,
+        if (pendingTips.isNotEmpty) 'pendingTips': pendingTips,
+      });
+      if (signature != _lastSavedUnsavedSignature || _recoveryFailed) {
+        final ok = _unbookedPayment(
+          {
+            'unsaved': true,
+            'at': _ms,
+            'payouts': openPayouts,
+            'dms': heldDms,
+            if (pendingTips.isNotEmpty) 'pendingTips': pendingTips,
+          },
+          count: false,
+          summary: 'unsaved state (payouts=${openPayouts.length}, dms=${heldDms.length}${pendingTips.isEmpty ? '' : ', pendingTips=${pendingTips.length}'})',
+        );
+        if (ok) _lastSavedUnsavedSignature = signature;
+      }
       return false;
     }
   }
 
-  /// A payment into the hold wallet that couldn't be booked: written down apart for a person, never lost.
-  void _unbookedPayment(Map<String, Object?> what, {bool count = true}) {
-    if (count) _unbooked++;
-    stderr.writeln('stardust hold: a payment into the hold wallet could not be booked, for a person to pay on by hand: ${jsonEncode(what)}');
-    final d = dataDir;
-    if (d == null) return;
+  /// Writes DM prices to `stardust_hold_prices.json` without rewriting tips, DMs, or payouts.
+  bool _savePrices() {
+    if (_store.pricesFile == null || _broken) return true;
     try {
-      File('${d.path}/stardust_hold_unbooked.jsonl').writeAsStringSync('${jsonEncode(what)}\n', mode: FileMode.append, flush: true);
-    } catch (_) {}
+      _store.savePrices(_prices);
+      _pricesUnsaved = false;
+      return true;
+    } catch (e) {
+      if (!_pricesUnsaved) _log('stardust hold: stardust_hold_prices.json could not be written (${safeHoldError(e)})');
+      _pricesUnsaved = true;
+      return false;
+    }
+  }
+
+  /// Atomically rewrites `stardust_hold_tips.jsonl` with only current non-expired tips.
+  bool _saveTips() {
+    if (_store.tipsFile == null || _broken) return true;
+    try {
+      _store.rewriteTips(_tipsById.values);
+      _tipsDirty = false;
+      _tipsSaveLogged = false;
+      return true;
+    } catch (e) {
+      if (!_tipsSaveLogged) _log('stardust hold: stardust_hold_tips.jsonl could not be written (${safeHoldError(e)})');
+      _tipsSaveLogged = true;
+      _tipsDirty = true;
+      return false;
+    }
+  }
+
+  /// Publishes pending tip receipts from the outbox to `stardust_hold_tips.jsonl` (O(1) append in the common case,
+  /// atomic rewrite when dirty or migrating legacy tips). Never writes while [_unsaved] is true so a receipt never
+  /// lands in the tips log ahead of its payout obligation in `stardust_hold.json`. Published entries are dropped from
+  /// `stardust_hold.json` lazily on the next snapshot.
+  bool _flushPendingTips() {
+    if (_store.tipsFile == null || _broken) {
+      _pendingTips.clear();
+      return true;
+    }
+    if (_unsaved) return false;
+    if (_tipsDirty || _legacyTipsInState) {
+      final ok = _saveTips();
+      if (ok) {
+        _pendingTips.clear();
+        if (_legacyTipsInState) {
+          _legacyTipsInState = false;
+          _stateDirty = true;
+        }
+      }
+      return ok;
+    }
+    for (final id in _pendingTips.keys.toList()) {
+      final tip = _pendingTips[id]!;
+      try {
+        _store.appendTip(tip);
+        _pendingTips.remove(id);
+        _tipsSaveLogged = false;
+      } catch (e) {
+        if (!_tipsSaveLogged) _log('stardust hold: stardust_hold_tips.jsonl could not be written (${safeHoldError(e)})');
+        _tipsSaveLogged = true;
+        // Force atomic rewrite on retry in case the failed append left a partial line.
+        _tipsDirty = true;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Flushes any previously failed emergency recovery lines once storage recovers.
+  bool _flushPendingRecovery() {
+    if (_pendingRecoveryLines.isEmpty) return true;
+    if (!_store.hasRecoveryStorage) return false;
+    while (_pendingRecoveryLines.isNotEmpty) {
+      final res = _store.writeRecoveryLine(_pendingRecoveryLines.first);
+      if (!res.saved) {
+        _recoveryFailed = true;
+        return false;
+      }
+      _pendingRecoveryLines.removeAt(0);
+    }
+    _recoveryFailed = false;
+    return true;
+  }
+
+  /// A payment into the hold wallet (or unsaved state) that couldn't be booked: written to the private emergency
+  /// recovery channel, never dumped to stdout/stderr. Signals failure explicitly if the emergency channel fails.
+  bool _unbookedPayment(Map<String, Object?> what, {bool count = true, String? summary}) {
+    if (count) _unbooked++;
+    final desc = summary ?? 'kind=${what['kind'] ?? 'unknown'}';
+    if (!_store.hasRecoveryStorage) {
+      _log('stardust hold: unbooked payment could not be persisted because no storage directory is configured ($desc)');
+      return false;
+    }
+    _flushPendingRecovery();
+    final line = jsonEncode(what);
+    final res = _store.writeRecoveryLine(line);
+    if (res.saved) {
+      if (_pendingRecoveryLines.isEmpty) _recoveryFailed = false;
+      _log('stardust hold: emergency recovery record written ($desc) to ${res.targets.join(', ')}; reconcile offline (docs/tips_and_pay_to_dm.md)');
+      // Only in the system's temporary folder: under the shipped unit (PrivateTmp=true) that is wiped when the relay
+      // stops, so it is not kept and the operator is told to copy it out first (PR #2003's review).
+      final tmp = _store.tempFallbackDir;
+      if (tmp != null && res.targets.every((t) => t.startsWith(tmp.path))) {
+        _log('stardust hold: CRITICAL: the record is only in the temporary folder ${tmp.path}, which is not durable (wiped at a stop under PrivateTmp); copy it out before restarting and set GHOST_STARDUST_HOLD_RECOVERY_DIR');
+        _recoveryFailed = true;
+      }
+      return true;
+    }
+    _recoveryFailed = true;
+    _recoveryFailures++;
+    if (_pendingRecoveryLines.length >= maxPendingRecovery) {
+      _pendingRecoveryLines.removeAt(0);
+    }
+    _pendingRecoveryLines.add(line);
+    final err = res.error == null ? 'write failed' : safeHoldError(res.error!);
+    _log('stardust hold: CRITICAL: emergency recovery write failed ($err); $desc, pending=${_pendingRecoveryLines.length} — check disk space, permissions, or GHOST_STARDUST_HOLD_RECOVERY_DIR');
+    return false;
   }
 
   String _newKey() => Eip712.hex0x([for (var i = 0; i < 32; i++) _random.nextInt(256)]);
@@ -254,12 +549,14 @@ class StardustHold implements StardustKinds, HoldWatch {
     if (_broken) return 'off';
     if (n is! int || (n != 0 && (n < config.dmMin || n > config.dmMax))) return 'amount';
     if (!holdsAName(id)) return 'no_account';
+    final current = _prices[id] ?? 0;
+    if (current == n) return null;
     if (n == 0) {
       _prices.remove(id);
     } else {
       _prices[id] = n;
     }
-    _save();
+    _savePrices();
     return null;
   }
 
@@ -277,18 +574,24 @@ class StardustHold implements StardustKinds, HoldWatch {
     if (from == to) return const SpendQuote.refused('yourself');
     if (!holdsAName(from)) return const SpendQuote.refused('no_account');
     if (!holdsAName(to)) return const SpendQuote.refused('no_receiver');
-    if (_tips.any((t) => t['id'] == id) || _dms.containsKey(id)) return const SpendQuote.refused('id_used');
+    if (_tipsById.containsKey(id) || _dms.containsKey(id)) return const SpendQuote.refused('id_used');
     final name = usernameOf?.call(to);
     if (j['kind'] == 'tip') {
       final m = j['m'];
       if (m is! String || !_hex64.hasMatch(m)) return const SpendQuote.refused('bad_request');
       if (n is! int || n < config.tipMin || n > config.tipMax) return const SpendQuote.refused('amount');
       var count = 0, souls = 0;
-      for (final t in _tips.reversed) {
-        if (_since(t['at'] as int) > Duration.millisecondsPerDay) break;
-        if (t['from'] != from) continue;
-        count++;
-        souls += t['n'] as int;
+      final recent = _recentTipsBySender[from];
+      if (recent != null) {
+        recent.removeWhere((t) => _since(t['at'] as int) > Duration.millisecondsPerDay);
+        if (recent.isEmpty) {
+          _recentTipsBySender.remove(from);
+        } else {
+          for (final t in recent) {
+            count++;
+            souls += t['n'] as int;
+          }
+        }
       }
       if (count >= config.tipsADay || souls + n > config.tipSoulsADay) return const SpendQuote.refused('daily_limit');
       return SpendQuote(kind: 'tip', n: n, what: 'tip:$id', says: name == null ? 'A tip' : 'A tip for $name', same: 'tip:$id', toId: to, toWallet: address, keep: {'to': to, 'id': id, 'n': n, 'm': m});
@@ -310,7 +613,7 @@ class StardustHold implements StardustKinds, HoldWatch {
       _done(from, kind, n, keep);
     } catch (e) {
       // Never thrown into v2's watch: the payment is final on the chain, so it is written down apart instead.
-      _unbookedPayment({'from': from, 'kind': kind, 'n': n, ...keep, 'error': '$e', 'at': _ms});
+      _unbookedPayment({'from': from, 'kind': kind, 'n': n, ...keep, 'error': safeHoldError(e), 'at': _ms}, summary: 'kind=$kind');
     }
   }
 
@@ -318,21 +621,28 @@ class StardustHold implements StardustKinds, HoldWatch {
     final id = keep['id'] as String, to = keep['to'] as String;
     final paidFrom = (keep['fromWallet'] as String?)?.toLowerCase();
     if (_broken) {
-      _unbookedPayment({'from': from, 'kind': kind, 'n': n, ...keep, 'at': _ms});
+      _unbookedPayment({'from': from, 'kind': kind, 'n': n, ...keep, 'at': _ms}, summary: 'kind=$kind');
       return;
     }
     final amount = BigInt.from(n) * unit;
     if (kind == 'tip') {
       // A tip id paid twice (two askings let through before either was final): paid on all the same, counted once.
-      if (_tips.any((t) => t['id'] == id)) {
+      if (_tipsById.containsKey(id)) {
         _payTo(to, amount, 'tip', id, fee: true);
-        _save();
+        if (_saveState() && _pendingTips.isNotEmpty) {
+          _flushPendingTips();
+        }
         unawaited(tick());
         return;
       }
-      _tips.add({'id': id, 'from': from, 'to': to, 'n': n, 'm': keep['m'], 'at': _ms});
+      final now = _ms;
+      final tip = <String, Object?>{'id': id, 'from': from, 'to': to, 'n': n, 'm': keep['m'], 'at': now};
+      _indexTip(tip, now: now);
+      _pendingTips[id] = tip;
       _payTo(to, amount, 'tip', id, fee: true);
-      _save();
+      if (_saveState()) {
+        _flushPendingTips();
+      }
       final name = usernameOf?.call(from);
       say?.call(to, {'dir': 'stardust-tip', 'id': id, 'from': from, 'n': n, 'm': keep['m'], 'by': ?name});
       unawaited(tick());
@@ -341,12 +651,12 @@ class StardustHold implements StardustKinds, HoldWatch {
     // A first message's id paid twice: the second payment goes straight back to the wallet it came from, whole.
     if (_dms.containsKey(id)) {
       _payTo(from, amount, 'refund', id, wallet: paidFrom);
-      _save();
+      _saveState();
       unawaited(tick());
       return;
     }
     _dms[id] = {'id': id, 'from': from, 'to': to, 'n': n, 'wallet': paidFrom, 'at': _ms, 'state': 'held'};
-    _save();
+    _saveState();
     say?.call(to, {'dir': 'stardust-dm', 'id': id, 'from': from, 'n': n, 'state': 'held'});
   }
 
@@ -370,6 +680,8 @@ class StardustHold implements StardustKinds, HoldWatch {
   Map<String, Object?>? dmOf(String asker, String id) {
     final d = _dms[id];
     if (d == null || (d['from'] != asker && d['to'] != asker)) return null;
+    final ended = d['ended'];
+    if (d['state'] != 'held' && ended is int && _ms - ended > dmKept.inMilliseconds) return null;
     return {'id': id, 'from': d['from'], 'to': d['to'], 'n': d['n'], 'state': d['state'], 'at': d['at'], 'until': (d['at'] as int) + config.refundAfter.inMilliseconds};
   }
 
@@ -393,7 +705,7 @@ class StardustHold implements StardustKinds, HoldWatch {
       // Back to the wallet that paid, whole: where that is unknown, to the payer's wallet now.
       _payTo(d['from'] as String, amount, 'refund', d['id'] as String, wallet: d['wallet'] as String?);
     }
-    _save();
+    _saveState();
     for (final who in [d['from'] as String, d['to'] as String]) {
       say?.call(who, {'dir': 'stardust-dm', 'id': d['id'], 'from': d['from'], 'n': d['n'], 'state': state});
     }
@@ -405,11 +717,17 @@ class StardustHold implements StardustKinds, HoldWatch {
   /// The paid tips asked by their ids (at most 50): who, to whom, how much, and their message's hash. A tip a chat
   /// says was made and this relay doesn't know was never paid.
   Map<String, Object?> tipsById(List<String> ids) {
-    final asked = {for (final i in ids.take(50)) i.toLowerCase()}..removeWhere((i) => !_goodId(i));
-    return {
-      for (final t in _tips)
-        if (asked.contains(t['id'])) t['id'] as String: {'from': t['from'], 'to': t['to'], 'n': t['n'], 'm': t['m'], 'at': t['at']},
-    };
+    final out = <String, Object?>{};
+    final now = _ms;
+    for (final raw in ids.take(50)) {
+      final i = raw.toLowerCase();
+      if (!_goodId(i) || out.containsKey(i)) continue;
+      final t = _tipsById[i];
+      if (t == null) continue;
+      if (now - (t['at'] as int) > tipKept.inMilliseconds) continue;
+      out[i] = {'from': t['from'], 'to': t['to'], 'n': t['n'], 'm': t['m'], 'at': t['at']};
+    }
+    return out;
   }
 
   // --- paying out -----------------------------------------------------------------------------------------------------
@@ -420,17 +738,64 @@ class StardustHold implements StardustKinds, HoldWatch {
   Future<void> tick() => _ticking ??= _tick().whenComplete(() => _ticking = null);
 
   Future<void> _tick() async {
-    if (_broken) return;
+    if (_broken) {
+      _flushPendingRecovery();
+      return;
+    }
     final now = _ms;
     for (final d in _dms.values.where((d) => d['state'] == 'held' && now - (d['at'] as int) >= config.refundAfter.inMilliseconds).toList()) {
       _end(d, 'refunded');
     }
-    _tips.removeWhere((t) => now - (t['at'] as int) > tipKept.inMilliseconds);
+
+    // Expire old tip receipts and persist the compaction durably.
+    final beforeTips = _tipsById.length;
+    final beforePending = _pendingTips.length;
+    _tipsById.removeWhere((_, t) => now - (t['at'] as int) > tipKept.inMilliseconds);
+    _pendingTips.removeWhere((_, t) => now - (t['at'] as int) > tipKept.inMilliseconds);
+    if (_tipsById.length != beforeTips) {
+      _tipsDirty = true;
+    }
+    if (_pendingTips.length != beforePending) {
+      _stateDirty = true;
+    }
+    _recentTipsBySender.removeWhere((_, list) {
+      list.removeWhere((t) => now - (t['at'] as int) > Duration.millisecondsPerDay);
+      return list.isEmpty;
+    });
+    // Persist unsaved state first so pending tip receipts are never published ahead of their payout obligation.
+    if (_unsaved) _saveState();
+    if (!_unsaved && (_pendingTips.isNotEmpty || _tipsDirty)) {
+      _flushPendingTips();
+    }
+
+    // Expire ended first messages and landed payouts past dmKept, and mark active state dirty so cleanup is durable.
+    final beforeDms = _dms.length;
     _dms.removeWhere((_, d) => d['state'] != 'held' && now - ((d['ended'] as int?) ?? now) > dmKept.inMilliseconds);
+    if (_dms.length != beforeDms) _stateDirty = true;
+
+    // Kept 30 days after it landed (never after it was written down: one that waited a month for a wallet would be gone
+    // before the watcher, a few blocks behind, met its transfer; security review N1), far past any block v2 reads.
+    final expiredPayouts = [
+      for (final e in _payouts.entries)
+        if (e.value['state'] == 'done' && now - ((e.value['doneAt'] as int?) ?? now) > dmKept.inMilliseconds) e.key,
+    ];
+    for (final k in expiredPayouts) {
+      final removed = _payouts.remove(k);
+      if (removed != null) _deindexPayout(k, removed);
+    }
+    if (expiredPayouts.isNotEmpty) _stateDirty = true;
+
+    if (_pricesUnsaved) _savePrices();
+    _flushPendingRecovery();
     await _takeWord();
+
+    if (_stateDirty && !_unsaved) {
+      _saveState();
+    }
+
     // Nothing is signed or sent while Stardust is stopped, or while what is written down isn't on disk.
     if (paused?.call() ?? false) return;
-    if (_unsaved && !_save()) return;
+    if (_unsaved && !_saveState()) return;
     // A payout signed and not yet taken by an RPC: its same transaction sent again, and nothing new signed until it is
     // taken, lands, or is left for a person (the nonce it holds would otherwise be given to another).
     final open = _payouts.values.where((p) => p['state'] == 'sending').firstOrNull;
@@ -445,33 +810,36 @@ class StardustHold implements StardustKinds, HoldWatch {
       final signed = await sender.sign(token, [...transferSelector, ...Eip712.addressWord(to), ...Eip712.uintWord(BigInt.parse(p['amount'] as String))], config.transferGas);
       if (signed == null) break;
       // Written down, hash and all, before it can land: the watcher knows it from the first block it could be in.
+      final txHash = signed.hash.toLowerCase();
       p
         ..['to'] = to.toLowerCase()
         ..['state'] = 'sending'
-        ..['tx'] = signed.hash.toLowerCase()
+        ..['tx'] = txHash
         ..['nonce'] = signed.nonce
         ..['raw'] = signed.raw
         ..['signedAt'] = _ms;
-      if (!_save()) return;
+      (_payoutKeysByTx[txHash] ??= {}).add(p['key'] as String);
+      if (!_saveState()) return;
       await _follow(p);
       // Not taken: sent again by the next tick, and nothing more signed until it is.
       if (p['state'] == 'sending') return;
     }
     for (final p in _payouts.values.where((p) => p['state'] == 'sent').toList()) {
       final r = await chain.receipt(p['tx'] as String);
+      var changed = false;
       if (r == 1) {
         _landed(p);
+        changed = true;
       } else if (r == 0) {
         _reverted(p);
+        changed = true;
       } else if (_ms - (p['sentAt'] as int) > config.stuckAfter.inMilliseconds) {
         // Never sent again by itself: it might still land, and then it would be paid twice.
         _stuck(p, 'has no receipt after ${config.stuckAfter.inMinutes} minutes');
+        changed = true;
       }
-      _save();
+      if (changed) _saveState();
     }
-    // Kept 30 days after it landed (never after it was written down: one that waited a month for a wallet would be gone
-    // before the watcher, a few blocks behind, met its transfer; security review N1), far past any block v2 reads.
-    _payouts.removeWhere((_, p) => p['state'] == 'done' && now - ((p['doneAt'] as int?) ?? now) > dmKept.inMilliseconds);
   }
 
   /// A payout signed and not known to be taken: landed already (an RPC took it without saying so), reverted, or sent
@@ -479,18 +847,23 @@ class StardustHold implements StardustKinds, HoldWatch {
   /// passes with none of these.
   Future<void> _follow(Map<String, Object?> p) async {
     final r = await chain.receipt(p['tx'] as String);
+    var changed = false;
     if (r == 1) {
       _landed(p);
+      changed = true;
     } else if (r == 0) {
       _reverted(p);
+      changed = true;
     } else if (await sender.broadcast(p['raw'] as String, p['nonce'] as int)) {
       p
         ..['state'] = 'sent'
         ..['sentAt'] = _ms;
+      changed = true;
     } else if (_ms - ((p['signedAt'] as int?) ?? _ms) > config.stuckAfter.inMilliseconds) {
       _stuck(p, 'was never taken by an RPC in ${config.stuckAfter.inMinutes} minutes');
+      changed = true;
     }
-    _save();
+    if (changed) _saveState();
   }
 
   void _landed(Map<String, Object?> p) {
@@ -510,6 +883,12 @@ class StardustHold implements StardustKinds, HoldWatch {
       _stuck(p, 'was reverted $tries times');
       return;
     }
+    final oldTx = p['tx'] as String?;
+    final key = p['key'] as String;
+    final was = p['was'] as List?;
+    if (oldTx != null && (was == null || !was.contains(oldTx))) {
+      _deindexPayoutTx(key, oldTx);
+    }
     p
       ..['state'] = 'waiting'
       ..['retryAt'] = _ms + retryAfter[min(tries - 1, retryAfter.length - 1)].inMilliseconds
@@ -520,7 +899,7 @@ class StardustHold implements StardustKinds, HoldWatch {
 
   void _stuck(Map<String, Object?> p, String why) {
     p['state'] = 'stuck';
-    stderr.writeln('stardust hold: a payment of ${p['amount']} to ${p['to']} (payout ${p['key']}, tx ${p['tx']}, nonce ${p['nonce']}) $why: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
+    _log('stardust hold: payout ${p['key']} (tx ${p['tx']}, nonce ${p['nonce']}) $why: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
   }
 
   /// A person's word on payouts left for them, as files in the data folder, each a payout's key a line, taken once:
@@ -544,10 +923,11 @@ class StardustHold implements StardustKinds, HoldWatch {
       } catch (_) {
         continue;
       }
+      var changed = false;
       for (final k in keys) {
         final p = _payouts[k];
         if (p == null || p['state'] != 'stuck') {
-          stderr.writeln('stardust hold: $name names $k, which is no payout left for a person: nothing done');
+          _log('stardust hold: $name names $k, which is no payout left for a person: nothing done');
           continue;
         }
         final tx = p['tx'] as String?;
@@ -555,15 +935,17 @@ class StardustHold implements StardustKinds, HoldWatch {
         if (!retry) {
           if (r == 1) {
             _landed(p);
-            stderr.writeln('stardust hold: payout $k landed (tx $tx), by $name');
+            changed = true;
+            _log('stardust hold: payout $k landed (tx $tx), by $name');
           } else {
-            stderr.writeln('stardust hold: $name names $k, but the chain has no receipt for tx $tx: nothing done');
+            _log('stardust hold: $name names $k, but the chain has no receipt for tx $tx: nothing done');
           }
           continue;
         }
         if (r == 1) {
           _landed(p);
-          stderr.writeln('stardust hold: payout $k had landed after all (tx $tx): not sent again');
+          changed = true;
+          _log('stardust hold: payout $k had landed after all (tx $tx): not sent again');
           continue;
         }
         p
@@ -574,9 +956,11 @@ class StardustHold implements StardustKinds, HoldWatch {
           ..remove('raw')
           ..remove('nonce')
           ..remove('retryAt');
-        stderr.writeln('stardust hold: payout $k to be sent afresh, by $name');
+        if (tx != null) (_payoutKeysByTx[tx.toLowerCase()] ??= {}).add(k);
+        changed = true;
+        _log('stardust hold: payout $k to be sent afresh, by $name');
       }
-      _save();
+      if (changed) _saveState();
     }
   }
 
@@ -589,7 +973,16 @@ class StardustHold implements StardustKinds, HoldWatch {
     final t = tx.toLowerCase(), w = to.toLowerCase(), n = amount?.toString();
     // By its own hash, written down before it was sent ([_tick]), so known from the first block it could be in. Not by
     // wallet and amount alone: a transfer someone else made out of the hold wallet would pass as one on its way.
-    return _payouts.values.any((p) => (p['tx'] == t || (p['was'] as List? ?? const []).contains(t)) && p['to'] == w && p['amount'] == n);
+    final keys = _payoutKeysByTx[t];
+    if (keys == null) return false;
+    for (final key in keys) {
+      final p = _payouts[key];
+      if (p == null) continue;
+      if ((p['tx'] == t || (p['was'] as List? ?? const []).contains(t)) && p['to'] == w && p['amount'] == n) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -604,6 +997,8 @@ class StardustHold implements StardustKinds, HoldWatch {
       if (_broken) 'off': true,
       if (_unsaved) 'unsaved': true,
       if (_unbooked > 0) 'unbooked': _unbooked,
+      if (_recoveryFailed) 'recoveryFailed': true,
+      if (_recoveryFailures > 0) 'recoveryFailures': _recoveryFailures,
       'stuck': stuck,
     },
   };

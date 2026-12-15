@@ -762,19 +762,23 @@ class Files {
         final before = s.appending;
         s.appending = turn.future;
         await before;
+        final bool removed;
         try {
-          if (s.removed) return _refuse(r, HttpStatus.notFound, 'No such space.');
-          final log = File('${_dirOf(s.id).path}/log.jsonl');
-          if (log.existsSync()) log.deleteSync();
-          s.used -= s.logBytes;
-          _used -= s.logBytes;
-          s.logBytes = 0;
-          s.seq = 0;
-          s.marks = null;
-          _saveNow(s);
+          removed = s.removed;
+          if (!removed) {
+            final log = File('${_dirOf(s.id).path}/log.jsonl');
+            if (log.existsSync()) log.deleteSync();
+            s.used -= s.logBytes;
+            _used -= s.logBytes;
+            s.logBytes = 0;
+            s.seq = 0;
+            s.marks = null;
+            _saveNow(s);
+          }
         } finally {
           turn.complete();
         }
+        if (removed) return _refuse(r, HttpStatus.notFound, 'No such space.');
         _say('${s.id.substring(0, 6)} list emptied by its owner');
         return _answer(r, HttpStatus.ok, {'seq': 0});
       case 'blobs' when parts.length == 2 && method == 'POST':

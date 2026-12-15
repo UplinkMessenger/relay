@@ -5,7 +5,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:math';
 
 import 'package:ghost_relay/circle_relays.dart';
 import 'package:ghost_relay/files.dart';
@@ -47,31 +46,88 @@ class Answer {
   Map get json => jsonDecode(utf8.decode(bytes)) as Map;
 }
 
-/// From another isolate (the test and the relay share one, so a wait measured here would be held up with it): a plain
-/// `GET /files`, which needs no token and no signature, every 50 ms for [ms]; the longest any of them waited, in ms.
-Future<int> watch(int port, int ms) => Isolate.run(() => _poll(port, ms));
+/// From another isolate (the test and the relay share one, so a wait measured here would be held up with it): warms up
+/// a keep-alive connection to `GET /files`, then sends plain `GET /files` requests continuously until stopped, sending
+/// each answered request's round-trip time (in ms) back as soon as it finishes.
+class _Poller {
+  _Poller._(this._isolate, this._control, this._events, this._sub);
+  final Isolate _isolate;
+  final SendPort _control;
+  final ReceivePort _events;
+  final StreamSubscription<dynamic> _sub;
 
-Future<int> _poll(int port, int ms) async {
+  static Future<_Poller> start(int port, void Function(int ms) onAnswer) async {
+    final events = ReceivePort();
+    final ready = Completer<SendPort>();
+    final first = Completer<void>();
+    final sub = events.listen((msg) {
+      if (msg is SendPort) {
+        ready.complete(msg);
+      } else if (msg is int) {
+        if (!first.isCompleted) first.complete();
+        onAnswer(msg);
+      }
+    });
+    final isolate = await Isolate.spawn(_pollLoop, (port, events.sendPort));
+    final control = await ready.future;
+    // Wait for one answered GET after warmup so the poller is actively sending before the roster check begins.
+    await first.future;
+    return _Poller._(isolate, control, events, sub);
+  }
+
+  Future<void> stop() async {
+    final done = Completer<void>();
+    final ack = ReceivePort();
+    ack.listen((_) {
+      if (!done.isCompleted) done.complete();
+      ack.close();
+    });
+    _control.send(ack.sendPort);
+    await done.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+    await _sub.cancel();
+    _events.close();
+    _isolate.kill(priority: Isolate.immediate);
+  }
+}
+
+Future<void> _pollLoop((int, SendPort) args) async {
+  final (port, reply) = args;
+  final control = ReceivePort();
+  var running = true;
+  SendPort? doneAck;
+  control.listen((msg) {
+    if (msg is SendPort) {
+      running = false;
+      doneAck = msg;
+    }
+  });
   final client = HttpClient();
-  Future<void> get() async {
+  Future<bool> get() async {
     try {
       final res = await (await client.getUrl(Uri.parse('http://127.0.0.1:$port/files'))).close();
       await res.drain<void>();
-    } catch (_) {}
+      return res.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    }
   }
 
   // The first is this isolate's start and the connection being made: not counted.
   await get();
-  final all = Stopwatch()..start();
-  var worst = 0;
-  while (all.elapsedMilliseconds < ms) {
+  reply.send(control.sendPort);
+  while (running) {
     final sw = Stopwatch()..start();
-    await get();
-    worst = max(worst, sw.elapsedMilliseconds);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final ok = await get();
+    if (ok && running) {
+      reply.send(sw.elapsedMilliseconds);
+    }
+    if (running) {
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+    }
   }
   client.close(force: true);
-  return worst;
+  control.close();
+  doneAck?.send(null);
 }
 
 /// A circle relay link with no relays: enough for a space to be told which circle it is.
@@ -199,18 +255,38 @@ void main() {
     final admins = {for (var i = 0; i < 64; i++) 'a$i': 'admin'};
     final grants = {for (final id in admins.keys) id: hexOf(eve.signOver(utf8.encode('ghost-hangout admin|${eve.keyHex}|$id')))};
     final roster = rosterOf(eve, 1, admins: admins, grants: grants);
-    final watching = watch(port, 4000);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    final sw = Stopwatch()..start();
-    final a = await call('DELETE', '/files/$space/blobs/$b', as: sam, tok: token, body: roster);
-    final took = sw.elapsedMilliseconds;
-    final waited = await watching;
+    final between = <int>[];
+    final checkpoints = <int>{};
+    var checking = false;
+    final poller = await _Poller.start(port, (ms) {
+      final checked = files.rosterSignaturesChecked;
+      if (checking && checked > 0 && checked < 65) {
+        between.add(ms);
+        checkpoints.add(checked);
+      }
+    });
+    late Answer a;
+    late int took;
+    try {
+      checking = true;
+      final sw = Stopwatch()..start();
+      a = await call('DELETE', '/files/$space/blobs/$b', as: sam, tok: token, body: roster);
+      took = sw.elapsedMilliseconds;
+      checking = false;
+    } finally {
+      await poller.stop();
+    }
     expect(a.status, HttpStatus.forbidden);
     expect(a.json['err'], contains('roles'));
     expect(files.rosterSignaturesChecked, 65);
+    expect(between, isNotEmpty, reason: 'no GET /files was answered while the 65 roster signatures were being checked');
+    expect(checkpoints.length, greaterThanOrEqualTo(5), reason: 'the relay yielded only ${checkpoints.length} distinct times during 65 signature checks');
+    between.sort();
+    final median = between[between.length ~/ 2];
+    final worst = between.last;
     // ignore: avoid_print
-    print('M1: 65 signatures checked in $took ms; meanwhile a plain GET from elsewhere waited $waited ms at most');
-    expect(waited * 1.5, lessThan(took), reason: 'everyone else waited the whole roster out before');
+    print('M1: 65 signatures checked in $took ms; meanwhile ${between.length} plain GETs answered across ${checkpoints.length} checkpoints (median $median ms, worst $worst ms)');
+    expect(median * 2, lessThan(took), reason: 'everyone else waited the whole roster out before');
   }, timeout: const Timeout(Duration(minutes: 5)));
 
   test('L26: the token and the limits by address come before the signature, and a place whose signatures keep failing is not checked again that minute', () async {

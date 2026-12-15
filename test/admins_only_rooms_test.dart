@@ -32,12 +32,6 @@ class _Install {
   final frames = <List<int>>[];
 
   /// Signs in (or only looks, with [peek]); what the hub answers the hello with.
-  /// The same identity on another device ([device] names it in the hello).
-  _Install.copyOf(_Install other)
-      : scalar = other.scalar,
-        key = other.key,
-        id = other.id;
-
   Future<Map> connect(String url, {bool peek = false, String? device}) async {
     final socket = await WebSocket.connect(url);
     if (!peek) ws = socket;

@@ -36,6 +36,9 @@ LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
+# The relay's /tmp is its own and is wiped when it stops: nothing that must outlive a restart goes there. A
+# GHOST_STARDUST_HOLD_RECOVERY_DIR on another volume must be added here too, or it is read-only to the relay:
+#   ReadWritePaths=/var/lib/ghost-relay /mnt/recovery/ghost-relay
 PrivateTmp=true
 ReadWritePaths=/var/lib/ghost-relay
 

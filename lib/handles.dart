@@ -344,13 +344,36 @@ class Handles {
   /// Every balance there is, by id: for [StardustBuckets.seed], the first time buckets are turned on.
   Map<String, int> get balances => Map.unmodifiable(_souls);
 
-  /// The day [id] first held its username here (kept as it moves to new keys), or null where it holds none: how old
-  /// an account is, for withdrawing Stardust (stardust_bridge.dart) and inviting (invite_rewards.dart).
-  DateTime? sinceOf(String id) {
-    final k = _nameOf[id];
-    final at = k == null ? null : _names[k]?['at'];
-    return at is String ? DateTime.tryParse(at) : null;
+  static final _dayOnly = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+  static final _hasZone = RegExp(r'(?:Z|[+-]\d{2}:?\d{2})$', caseSensitive: false);
+
+  /// Parses a stored UTC day (`YYYY-MM-DD`) or ISO-8601 timestamp into UTC. Date-only strings are always interpreted
+  /// as midnight UTC (`T00:00:00Z`), never local midnight, so timezone and DST transitions never shift the day or age.
+  static DateTime? parseUtcDay(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (_dayOnly.hasMatch(trimmed)) return DateTime.tryParse('${trimmed}T00:00:00Z');
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed == null) return null;
+    if (!parsed.isUtc && !_hasZone.hasMatch(trimmed)) {
+      return DateTime.utc(
+        parsed.year,
+        parsed.month,
+        parsed.day,
+        parsed.hour,
+        parsed.minute,
+        parsed.second,
+        parsed.millisecond,
+        parsed.microsecond,
+      );
+    }
+    return parsed.toUtc();
   }
+
+  /// The day [id] first held its username here (midnight UTC, kept as it moves to new keys), or null where it holds
+  /// none: how old an account is, for withdrawing Stardust (stardust_bridge.dart) and inviting (invite_rewards.dart).
+  DateTime? sinceOf(String id) => nameHeldSince(id);
 
   /// [name] said in words (a lookup, a sign-in by username, a hello): where it is a username held here, the admin page
   /// can show it from now on. The directory itself keeps only its hash.
@@ -819,13 +842,7 @@ class Handles {
 
   /// When [id]'s username was claimed: the day `claim` kept in `_names[k]['at']`, as UTC midnight; null without one.
   /// The Marketplace takes plugins from a username a week after this (market.dart).
-  DateTime? claimedOn(String id) {
-    final k = _nameOf[id];
-    final at = k == null ? null : _names[k]?['at'];
-    if (at == null) return null;
-    final day = DateTime.tryParse('${at}T00:00:00Z');
-    return day?.toUtc();
-  }
+  DateTime? claimedOn(String id) => nameHeldSince(id);
 
   /// The username [id] holds as it was typed, where the relay has been told it (since 2026-11-19); null otherwise.
   String? usernameOf(String id) {
@@ -1008,13 +1025,12 @@ class Handles {
   /// number (invites.dart).
   String? phoneKeyOf(String id) => _links[id]?['phone']?['k'];
 
-  /// The day [id] verified the number it holds, or null where it holds none. A number linked before links kept their
-  /// day (2026-11) is as old as can be.
+  /// The day [id] verified the number it holds (midnight UTC), or null where it holds none. A number linked before
+  /// links kept their day (2026-11) is as old as can be.
   DateTime? phoneSinceOf(String id) {
     final link = _links[id]?['phone'];
     if (link == null || link['k'] == null) return null;
-    final at = link['at'];
-    return (at == null ? null : DateTime.tryParse('${at}T00:00:00Z')) ?? DateTime.utc(2000);
+    return parseUtcDay(link['at']) ?? DateTime.utc(2000);
   }
 
   /// Every number's hash verified here now (invite_rewards.dart: a number verified before invite rewards were on was
@@ -2203,8 +2219,7 @@ class Handles {
   /// The day [id] first claimed the username it holds (midnight UTC), or null where it holds none.
   DateTime? nameHeldSince(String id) {
     final k = _nameOf[id];
-    final at = k == null ? null : _names[k]?['at'];
-    return at == null ? null : DateTime.tryParse('${at}T00:00:00Z');
+    return k == null ? null : parseUtcDay(_names[k]?['at']);
   }
 
   /// The install that holds [name] as its username, or null (accounts.dart: signing in by username).

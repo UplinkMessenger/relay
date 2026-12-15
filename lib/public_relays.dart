@@ -630,10 +630,10 @@ class PublicStore {
     if (!PublicFrames.asked.contains(t) || id is! int) return null;
     // Chunks name their space; `chunk-room` may also name `"*"`, the public share as a whole, which is what each space
     // has too: everything here is the public share's.
+    if (room is! String) return out(Answer.gone);
     final chunkFrame = t is String && t.startsWith('chunk-');
-    final roomOk = room is String && (_hex64.hasMatch(room) || (room == '*' && (!chunkFrame || t == 'chunk-room')));
+    final roomOk = _hex64.hasMatch(room) || (room == '*' && (!chunkFrame || t == 'chunk-room'));
     if (!roomOk) return out(Answer.gone);
-    room as String;
     switch (t) {
       case 'chunk-put':
         final hash = frame['hash'], bytes = bytesOf(frame['bytes']);

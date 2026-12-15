@@ -182,13 +182,21 @@ class VpnNodeService {
     }
     if (mine.length > joinsAnHour) return refuse(HttpStatus.tooManyRequests, 'rate_limited');
     final bytes = <int>[];
+    var over = false;
     try {
       await for (final piece in r.timeout(const Duration(seconds: 15))) {
+        if (bytes.length + piece.length > most) {
+          over = true;
+          break;
+        }
         bytes.addAll(piece);
-        if (bytes.length > most) return refuse(HttpStatus.requestEntityTooLarge, 'too_large');
       }
     } catch (_) {
-      return refuse(HttpStatus.badRequest, 'bad_request');
+      if (!over) return refuse(HttpStatus.badRequest, 'bad_request');
+    }
+    if (over) {
+      r.response.persistentConnection = false;
+      return refuse(HttpStatus.requestEntityTooLarge, 'too_large');
     }
     Object? j;
     try {

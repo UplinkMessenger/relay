@@ -192,7 +192,7 @@ class Relay {
   Future<void> stop() async {
     _sweeper?.cancel();
     _saver?.cancel();
-    hub?.stop();
+    await hub?.stopAsync();
     files?.stop();
     rewards?.stop();
     storagePay?.stop();
