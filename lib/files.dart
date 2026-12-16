@@ -958,9 +958,10 @@ class Files {
   /// (each is already JSON), never decoded and held as maps: a page of big operations held three times over (maps,
   /// the encoded text, the bytes sent) came to over 100 MB, and a few at once took the relay past its memory.
   Future<void> _readLog(HttpRequest r, _Space s) async {
+    final includeInfo = r.uri.queryParameters['info'] == '1';
     final after = max(0, int.tryParse(r.uri.queryParameters['after'] ?? '0') ?? 0);
     final f = File('${_dirOf(s.id).path}/log.jsonl');
-    if (after >= s.seq || !f.existsSync()) return _answer(r, HttpStatus.ok, {'ops': const [], 'seq': s.seq, 'more': false});
+    if (after >= s.seq || !f.existsSync()) return _answer(r, HttpStatus.ok, {'ops': const [], 'seq': s.seq, 'more': false, if (includeInfo) 'info': _info(s)});
     if (_readers >= _readersAtOnce) {
       r.response.headers.set('Retry-After', '2');
       return _refuse(r, HttpStatus.serviceUnavailable, 'Busy. Try again in a moment.');
@@ -991,7 +992,9 @@ class Files {
           ..headers.set('Cache-Control', 'no-store')
           ..write('{"ops":[')
           ..write(lines.join(','))
-          ..write('],"seq":${s.seq},"more":$more}');
+          ..write('],"seq":${s.seq},"more":$more');
+        if (includeInfo && !more) r.response.write(',"info":${jsonEncode(_info(s))}');
+        r.response.write('}');
         await r.response.close();
       } catch (_) {}
     } finally {

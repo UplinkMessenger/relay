@@ -173,6 +173,7 @@ class Hub {
         _guestLeft(g);
       }
     }
+    _totals.remove(old);
     final box = _mail.remove(old);
     if (box != null) {
       for (final h in box) {
@@ -1567,6 +1568,11 @@ class Hub {
   /// [_mail]: packets held for each name that is away. [_rooms]: every room someone is in, by its key ([_keyOf]).
   /// [_watching]: for each watched name, the connections to tell when it comes, goes or is put away.
   final Map<String, List<_Held>> _mail = {};
+
+  // Only longer queues need indexes. Build on first admission (including
+  // after restore), then update on append. A drain, requeue or expiry
+  // discards the index so the next admission sees exactly what remains.
+  final _totals = <String, _MailTotals>{};
   final Map<String, _Room> _rooms = {};
   final Map<String, Set<_End>> _watching = {};
 
@@ -2159,11 +2165,12 @@ class Hub {
         }
         end = made;
         handles?.came(made.id, made.tell, key: key);
+        _totals.remove(made.id);
         final all = _mail.remove(made.id) ?? const <_Held>[];
         // What this very device sent to its own name stays kept for the others (a device from before devices, with no
         // name, is handed everything, as before).
         final back = [for (final h in all) if (h.byDevice != null && h.byDevice == made.device) h];
-        final held = [for (final h in all) if (!back.contains(h)) h];
+        final held = [for (final h in all) if (h.byDevice == null || h.byDevice != made.device) h];
         if (back.isNotEmpty) _mail[made.id] = back;
         held.forEach(_mailOut);
         final cutoff = _now().subtract(holdFor);
@@ -2492,13 +2499,14 @@ class Hub {
   /// What was held for [to] and handed to a connection that closed before it was written goes back where it was kept,
   /// before anything kept since, as far as there is room (the oldest of it left out where there isn't).
   void _holdAgain(String to, List<_Held> items) {
+    _totals.remove(to);
     final box = _mail[to] ??= [];
     var size = box.fold<int>(0, (n, h) => n + h.length);
     final back = <_Held>[];
     for (final h in items.reversed) {
       if (h.seq == 0 && h.frame == null) continue;
       if (box.length + back.length >= mailboxFrames || size + h.length > mailboxBytes || _held + h.cost > heldBytes || _mailN >= mailMost) break;
-      back.insert(0, h);
+      back.add(h);
       size += h.length;
       _mailIn(h);
     }
@@ -2506,7 +2514,7 @@ class Hub {
     for (final h in items) {
       if (!again.contains(h)) _unstore(h);
     }
-    box.insertAll(0, back);
+    box.insertAll(0, back.reversed);
     if (box.isEmpty) _mail.remove(to);
   }
 
@@ -2527,22 +2535,28 @@ class Hub {
       return false;
     }
 
-    final size = box.fold<int>(0, (n, h) => n + h.length);
+    final totals = box.length < 16 ? null : (_totals[to] ??= _MailTotals(box));
+    final size = totals?.bytes ?? box.fold<int>(0, (n, h) => n + h.length);
     if (box.length >= mailboxFrames || size + frame.length > mailboxBytes || _held + _Held.costOf(frame) > heldBytes || _mailN >= mailMost) return full();
     final from = StoredHeld.senderOf(frame), by = _placeNo(place);
     final own = frame.length >= 17 && hexOf(frame.sublist(1, 17)) == to;
     if (!own) {
       // Their share of this mailbox, as the sender and as the place.
       var n = 0, bytes = 0, placeN = 0, placeBytes = 0;
-      for (final h in box) {
-        if (h.byDevice != null) continue;
-        if (h.from == from && from != 0) {
-          n++;
-          bytes += h.length;
-        }
-        if (h.place == by && by != 0) {
-          placeN++;
-          placeBytes += h.length;
+      if (totals != null) {
+        (n, bytes) = totals.senders[from] ?? (0, 0);
+        (placeN, placeBytes) = totals.places[by] ?? (0, 0);
+      } else {
+        for (final h in box) {
+          if (h.byDevice != null) continue;
+          if (h.from == from && from != 0) {
+            n++;
+            bytes += h.length;
+          }
+          if (h.place == by && by != 0) {
+            placeN++;
+            placeBytes += h.length;
+          }
         }
       }
       const of4 = boxShareOf4;
@@ -2564,6 +2578,7 @@ class Hub {
       _trimKept();
     }
     box.add(h);
+    totals?.add(h);
     _mailIn(h);
     // Their app is closed: woken where it can be (an iPhone's push; an Android phone looks for itself). Not for a
     // quiet one, which has nothing to read ([toPeerQuiet]).
@@ -2835,6 +2850,7 @@ class Hub {
           _mailOut(h);
           _unstore(h);
         }
+        _totals.remove(id);
         box.removeWhere((h) => h.atMs <= cutoff);
       }
       if (box.isEmpty) _mail.remove(id);
@@ -3163,6 +3179,28 @@ class _Held {
 
   /// Nobody wrote it ([Hub.toPeerQuiet]): not counted by a closed app's look.
   bool get quiet => first == Hub.toPeerQuiet;
+}
+
+class _MailTotals {
+  _MailTotals(List<_Held> box) {
+    box.forEach(add);
+  }
+
+  int bytes = 0;
+  final senders = <int, (int, int)>{}, places = <int, (int, int)>{};
+
+  void add(_Held h) {
+    bytes += h.length;
+    if (h.byDevice != null) return;
+    _count(senders, h.from, h.length);
+    _count(places, h.place, h.length);
+  }
+
+  static void _count(Map<int, (int, int)> totals, int id, int length) {
+    if (id == 0) return;
+    final (count, bytes) = totals[id] ?? (0, 0);
+    totals[id] = (count + 1, bytes + length);
+  }
 }
 
 /// A packet held for someone away.
