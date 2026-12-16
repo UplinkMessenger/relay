@@ -334,12 +334,17 @@ class ProofWatcher {
     DateTime Function()? now,
     Random? random,
     this.look = lookFor,
+    this.elapsedForTests,
   }) : _fetchWith = fetch,
        _now = now ?? DateTime.now,
        _random = random ?? Random.secure();
 
   /// How long one look may take in all ([lookFor]; shorter in tests).
   final Duration look;
+
+  /// Override elapsed time for the backoff decision alone. The actual request timeout
+  /// and the deadline for the whole round always run against real time.
+  final Duration Function(String relay)? elapsedForTests;
 
   final Directory dataDir;
   final int chainId;
@@ -523,7 +528,7 @@ class ProofWatcher {
           if (!Observation._name.hasMatch(t.relay)) continue;
           final took = Stopwatch()..start();
           final ok = await _ask(t.host, t.relay);
-          if (took.elapsed > _slowAfter) {
+          if ((elapsedForTests?.call(t.relay) ?? took.elapsed) > _slowAfter) {
             final n = (_slow[t.relay]?.slow ?? 0) + 1;
             _slow[t.relay] = (slow: n, until: _round + 1 + min(1 << min(n - 1, 10), mostSkipped));
           } else {

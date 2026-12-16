@@ -210,6 +210,9 @@ void main() {
         fetch: (u) => u.host == 'up.example' ? Future.value(up.card(u.queryParameters['c'])) : Completer<Map<String, dynamic>?>().future,
         now: () => DateTime.utc(2026, 1, 1),
         look: const Duration(milliseconds: 200),
+        // The silent relay still has to time out. Scheduling a quick answer on a busy
+        // runner must not put it into backoff before the second look.
+        elapsedForTests: (relay) => relay == up.name ? Duration.zero : const Duration(milliseconds: 200),
       )..start(timer: false);
       final clock = Stopwatch()..start();
       await w.tick();
@@ -231,12 +234,9 @@ void main() {
         chainId: chain,
         contract: contract,
         targets: () async => [(relay: good.name, host: 'good.example'), for (final p in pits) (relay: p, host: '$p.example')],
-        fetch: (u) async {
-          if (u.host == 'good.example') return good.card(u.queryParameters['c']);
-          final name = u.host.split('.').first;
-          if (!quick.contains(name)) await Future<void>.delayed(const Duration(milliseconds: 150)); // a tarpit
-          return null;
-        },
+        fetch: (u) async => u.host == 'good.example' ? good.card(u.queryParameters['c']) : null,
+        // A sixth of the 120 ms limit is the boundary. Only slower looks back off.
+        elapsedForTests: (relay) => Duration(milliseconds: relay == good.name || quick.contains(relay) ? 20 : 21),
         now: () => DateTime.utc(2026, 1, 1),
         look: const Duration(milliseconds: 120),
       )..start(timer: false);
