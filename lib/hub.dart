@@ -274,6 +274,28 @@ class Hub {
     final e = _awayEnds[u];
     if (e == null || !e.ws.isOpen) return;
     try {
+      // Include surviving pre-upgrade edge history only after a successful,
+      // matching home join. The app validates and deduplicates each message.
+      // Both histories are covered by the same replay count and end marker.
+      if (e.recover.isNotEmpty && data is String) {
+        final reply = jsonDecode(data) as Map;
+        final room = reply['room'];
+        if (room is String && reply.containsKey('ok')) {
+          final pending = e.recover.remove(room);
+          final box = _kept[room];
+          if (pending != null && reply['ok'] == true && reply['replay'] == pending.tag &&
+              reply['count'] is int && box != null && box.hash == pending.hash) {
+            final extra = keptFor(box.frames, _now(), 0)
+                .where((frame) => !_replicas.containsKey(frame.seq)).toList();
+            if (extra.isNotEmpty) {
+              reply['count'] = (reply['count'] as int) + extra.length;
+              e.ws.add(jsonEncode(reply));
+              _handOver(e.ws, extra);
+              return;
+            }
+          }
+        }
+      }
       e.ws.add(data);
     } catch (_) {}
   }
@@ -2312,6 +2334,13 @@ class Hub {
         } else {
           e.tell({'dir': 'relay-withdraw', 'ok': federation!.withdraw(said['w'] is Map ? said['w'] as Map : const {})});
         }
+      } else if (said['dir'] == 'edge-read') {
+        final local = handles;
+        if (local == null || federation?.requiresRoomHome != true) {
+          e.tell({'dir': 'err', 'about': 'edge-read', 'rid': said['rid'], 'code': 'noEdge', 'err': 'No satellite store here.'});
+        } else {
+          unawaited(local.readLocal(e.id, said, e.place, e.tell));
+        }
       } else if (_sharedWithRooms(said)) {
         // Never fork the account store while a configured room home is unreachable.
         if (_roomsAway(e, data as String)) {
@@ -2325,6 +2354,14 @@ class Hub {
           _sharedSaid(e, said);
         }
       } else if (_aboutRooms(said)) {
+        final joining = said['join'];
+        if (joining is String && e.atHome) {
+          e.recover.remove(joining);
+          if (said['recover'] == true && said['ro'] == null && said['replay'] is int &&
+              _hex(said['token'], 64) && _kept.containsKey(joining) && e.recover.length < maxRoomsEach) {
+            e.recover[joining] = (tag: said['replay'] as int, hash: hexOf(sha256(utf8.encode(said['token'] as String))));
+          }
+        }
         if (!_roomsAway(e, data as String)) {
           if (federation?.requiresRoomHome ?? false) {
             if (said['join'] is String) e.tell({'room': said['join'], 'ok': false, 'err': 'unavailable', 'retry': true});
@@ -3189,6 +3226,7 @@ class _End {
   /// Whether its app greets a newcomer to a room alone ([Hub.toRoomOne]), as it said signing in (`one`): it may come
   /// into rooms of up to [Hub.roomMost], where one that doesn't comes in only below [Hub.maxRoom].
   bool greetsOne;
+  final recover = <String, ({int tag, String hash})>{};
 
   /// Whether it asked to be told which of its name's devices sent what its name sends itself ([Hub.toPeerFromDevice]).
   final bool stamps;

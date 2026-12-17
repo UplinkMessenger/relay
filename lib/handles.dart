@@ -1006,7 +1006,7 @@ class Handles {
   // A sealed value per domain. Legacy slots can be read by older clients.
   // New slots are never serialized into a record an older writer replaces.
   late final KeptLog? _journal = dataDir == null ? null : KeptLog(File('${dataDir!.path}/sync.log'), compactPast: 256);
-  final _slots = List.generate(4, (_) => <String, String>{});
+  final _slots = List.generate(6, (_) => <String, String>{});
   final _changedSlots = <String, String>{};
   final _versions = <String, String>{};
   // Stored with the journal rather than the address of the edge. A replacement
@@ -1039,7 +1039,7 @@ class Handles {
         continue;
       }
       final i = e.key.length < 2 ? null : int.tryParse(e.key.substring(0, 1));
-      if (i == null || i > 5 || e.value is! String) {
+      if (i == null || i >= _slots.length + 2 || e.value is! String) {
         _readFailed = true;
         continue;
       }
@@ -1070,6 +1070,20 @@ class Handles {
 
   String _revision(String key, String? blob) =>
       blob == null ? '0' : _versions[key] ??= hexOf(sha256(utf8.encode(blob)));
+
+  /// A read-only view of an old, isolated satellite store. Never register
+  /// legacy write bases, substitute another account, or forward this request.
+  Future<void> readLocal(String id, Map request, String place, void Function(Map<String, Object?>) send) async {
+    final index = request['index'];
+    if (index is! int || index < 0 || index >= _slots.length + 2 || request['rid'] is! int) {
+      send({'dir': 'err', 'about': 'edge-read', 'rid': request['rid'], 'err': 'Invalid storage index.'});
+      return;
+    }
+    await _sync(id, {
+      'dir': index == 0 ? 'kept' : index == 1 ? 'curl-kept' : 'sync-read',
+      'v': 2, 'slot': index - 2, 'rid': request['rid'],
+    }, place, (m) => send({...m, if (m['dir'] != 'err') 'dir': 'edge-read', 'index': index}));
+  }
 
   Future<void> _sync(String id, Map req, String place, void Function(Map<String, Object?>) send) async {
     final dir = req['dir'];

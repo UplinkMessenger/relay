@@ -247,6 +247,7 @@ class Relay {
           ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
           ..write(jsonEncode({'ready': ready, 'draining': _draining, 'shared': shared,
             'storage': hub?.storageMode ?? 'none', 'degraded': degraded,
+            'syncSlots': 6, 'peerJournal': true, 'forwardDurable': hub?.federation?.dataDir != null && hub?.federation?.on == true,
             'forwardPending': hub?.federation?.forwardingPending ?? 0, 'forwardDegraded': hub?.federation?.forwardingDegraded ?? false,
             'diskLow': low, 'roomPending': hub?.roomPending ?? 0, 'roomCommits': hub?.roomCommits ?? 0, 'roomRefusals': hub?.roomRefusals ?? 0,
             'syncPending': hub?.handles?.pendingSync ?? 0, 'syncCommits': hub?.handles?.commits ?? 0,

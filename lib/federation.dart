@@ -1991,7 +1991,7 @@ class Federation {
   bool _forwardCorrupt = false;
   int _nextForward = 0;
   bool get forwardingDegraded => _forwardCorrupt || (_forwardLog?.degraded ?? false);
-  int get forwardingPending => _forwardRows.length;
+  int get forwardingPending => _forwardRows.length - (_forwardRows.containsKey('@') ? 1 : 0);
 
   void _restoreForwarding() {
     final log = _forwardLog;
@@ -2002,6 +2002,15 @@ class Federation {
       return;
     }
     final restored = <_Out>[];
+    final owner = rows.remove('@');
+    if (owner != null && owner != id) {
+      _forwardCorrupt = true;
+      return;
+    }
+    if (owner != null || log.file.existsSync()) {
+      _forwardRows['@'] = id;
+      if (owner == null) log.set('@', id);
+    }
     try {
       for (final e in rows.entries) {
         final row = e.value as Map;
@@ -2070,6 +2079,13 @@ class Federation {
   void _waiting(_Out out) {
     if (out.answered) return;
     if (_forwardLog == null) return out.tell(null);
+    // The first successful handshake may postdate enqueue. Preserve that
+    // proof of reachability before admitting the packet for offline retry.
+    final row = _forwardRows[out.record];
+    if (row is Map && row['known'] != true && out.peer.everLinked) {
+      row['known'] = true;
+      _forwardLog.set(out.record!, row);
+    }
     _waitingReceipts.add(out);
     _scheduleForward();
   }
@@ -2306,7 +2322,7 @@ class Federation {
     // What other relays had this one keep is a quarter of the room at most, linked or not.
     if (out.forOthers && _queuedForOthers + size > queuedBytes ~/ 4) return 'full';
     // With no link to its relay it will wait: held to what may wait.
-    if (_linkFor(peer) == null && _queued + size > queuedBytes) return 'full';
+    if (!loading && _linkFor(peer) == null && _queued + size > queuedBytes) return 'full';
     // No more for one recipient than their mailbox at the far end holds, and no more from one sender.
     final toThem = peer.byRecipient[out.to];
     if (toThem != null && (toThem.n >= waitingFrames || toThem.bytes + size > waitingBytes + waitingFrames * perPacket)) return 'full';
@@ -2316,6 +2332,11 @@ class Federation {
       final row = {'v': 1, 'to': out.to, 'from': out.from, 'peer': peer.key, 'kind': out.kind,
         'relay': ?out.relay, 'at': out.at.millisecondsSinceEpoch, 'others': out.forOthers,
         'known': peer.everLinked, 'packet': base64Encode(out.packet)};
+      // Keep an identity even if compaction removes the last delivery.
+      if (!_forwardRows.containsKey('@')) {
+        _forwardRows['@'] = id;
+        _forwardLog.set('@', id);
+      }
       final record = out.record = '${++_nextForward}';
       _forwardRows[record] = row;
       _forwardLog.set(record, row);

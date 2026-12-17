@@ -43,6 +43,22 @@ void main() {
     return result;
   }
 
+  test('satellite recovery is read-only, account bound and survives a restart', () async {
+    for (final slot in [4, 5]) {
+      expect((await ask(h, 'sync-write', base: '0', blob: 'sealed$slot', slot: slot))['ok'], true);
+    }
+    await h.finishSync();
+    h = Handles(dataDir: dir)..load();
+    for (final account in [id, 'a' * 32]) {
+      late Map reply;
+      await h.readLocal(account, {'index': 7, 'rid': 42, 'id': id, 'blob': 'replace'}, '', (m) => reply = m);
+      expect(reply['dir'], 'edge-read');
+      expect(reply['blob'], account == id ? 'sealed5' : null);
+    }
+    expect((await ask(h, 'sync-read', slot: 4))['blob'], 'sealed4');
+    expect((await ask(h, 'sync-read', slot: 5))['blob'], 'sealed5');
+  });
+
   test(
     'conditional writes survive restart before the directory snapshot',
     () async {
@@ -117,7 +133,7 @@ void main() {
         expect((await ask(h, op, blob: 'two', base: '0'))['code'], 'conflict');
       }
       expect(
-        (await ask(h, 'sync-write', base: '0', blob: 'four', slot: 4))['dir'],
+        (await ask(h, 'sync-write', base: '0', blob: 'six', slot: 6))['dir'],
         'err',
       );
       expect(h.keptBytes, 9);

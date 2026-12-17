@@ -61,6 +61,14 @@ void main() {
     three.stop();
   });
 
+  test('a damaged forwarding journal blocks new forwarding and survives shutdown', () async {
+    final file = File('${tmp.path}/forward.log')..writeAsStringSync('torn');
+    final a = TestRelay(FakeNet(clock), 'a.test', seed: 1, dataDir: tmp, hubData: tmp);
+    expect(a.fed.forwardingDegraded, isTrue);
+    await a.hub.stopAsync();
+    expect(file.readAsStringSync(), 'torn');
+  });
+
   test('waiting for a peer survives restart and drains on reconnect', () async {
     final net = FakeNet(clock);
     TestRelay open() => TestRelay(net, 'a.test', seed: 1, dataDir: tmp, hubData: tmp);
@@ -97,7 +105,18 @@ void main() {
     await next.hub.stopAsync();
     final last = open();
     expect(last.fed.forwardingPending, 0);
+    expect(last.fed.forwardingDegraded, isFalse);
     await last.hub.stopAsync();
+    // Compaction with no remaining packets still has an identity.
+    final journal = File('${tmp.path}/forward.log');
+    journal.writeAsStringSync('${jsonEncode({'s': '@', 'x': last.fed.id})}\n');
+    final compact = open();
+    expect(compact.fed.forwardingDegraded, isFalse);
+    await compact.hub.stopAsync();
+    journal.writeAsStringSync('${jsonEncode({'s': '@', 'x': 'another relay'})}\n');
+    final wrong = open();
+    expect(wrong.fed.forwardingDegraded, isTrue);
+    await wrong.hub.stopAsync();
   });
 
   test('a stop with packets waiting for another relay, which live in memory alone, says the start is now', () async {
