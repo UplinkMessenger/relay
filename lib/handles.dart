@@ -34,7 +34,7 @@ import 'texts.dart';
 ///   spoofed"). It is the one link whose hash can be worked back, there being only so many numbers: this server
 ///   is to be thought of as knowing a linked number. So a number is told to nobody, listed or not ([_quiet]).
 /// - **What is kept** (`handles.json`): for each install, per network, the SHA-256 of the handle and of the account's
-///   number there, and the day. Never the handle itself, a name, a token, or anything else the network said. A watch
+///   number there, and the day. For verified phones only, a sign-in SMS destination sealed under the separate phone key. A watch
 ///   list is kept as the same hashes. So this file says "this install has some Discord account" and nothing about
 ///   which, to anyone who does not already know the handle to hash.
 /// - **Listed** is a switch, off until the person turns it on. Only a listed install's links are told to anyone.
@@ -43,7 +43,7 @@ import 'texts.dart';
 ///   told when they next are (at most [maxPending] kept).
 ///
 /// What it can see beyond the hub: that an install has an account on a network, and how many handles another is
-/// watching for. What it cannot do: tell anyone a person's number, key or name. None of those are here.
+/// watching for. The SMS destination stays private to this relay and the texting service.
 class Handles {
   Handles({this.dataDir, this.config = const HandlesConfig(), Fetch? fetch, DateTime Function()? now, Random? random, TextCodes? texts, this.verbose = false, this.welcome = 0})
       : _fetch = fetch ?? defaultFetch,
@@ -1169,6 +1169,33 @@ class Handles {
   /// number (invites.dart).
   String? phoneKeyOf(String id) => _links[id]?['phone']?['k'];
 
+  PhoneKey? get _deliveryKey {
+    final dir = dataDir;
+    if (_phoneKeyLost || (dir != null && PhoneKey.off(dir))) return null;
+    return _phoneKey ??= dir == null ? PhoneKey.temporary() : PhoneKey.of(dir, make: true);
+  }
+
+  /// Only a verified, current phone link can supply a destination. Keeping it
+  /// on the link makes replacement, removal and account moves atomic with it.
+  String? signInDestination(String id) {
+    final link = _links[id]?['phone'];
+    final sealed = link?['sms'];
+    if (sealed == null) return null;
+    final number = _deliveryKey?.openDestination(sealed);
+    return number != null && wellFormed('phone', number) && keyOf('phone', number) == link!['k'] ? number : null;
+  }
+
+  /// Upgrade an older hash-only link. A device may refresh only its own
+  /// already verified number. This never changes ownership or verification.
+  void rememberDestination(String id, String number) {
+    final link = _links[id]?['phone'];
+    if (link == null || !wellFormed('phone', number) || keyOf('phone', number) != link['k']) return;
+    final key = _deliveryKey;
+    if (key == null || signInDestination(id) == number) return;
+    link['sms'] = key.sealDestination(number);
+    _changed();
+  }
+
   /// The day [id] verified the number it holds (midnight UTC), or null where it holds none. A number linked before
   /// links kept their day (2026-11) is as old as can be.
   DateTime? phoneSinceOf(String id) {
@@ -1647,6 +1674,9 @@ class Handles {
     final known = network is String && networks.contains(network);
     try {
       switch (said['dir']) {
+        case 'phone-route':
+          final number = said['number'];
+          if (number is String) rememberDestination(id, number);
         case 'hello':
           if (said['sync'] == 2) (_syncWatch[id] ??= {}).add(tell);
           // Said as the app connects: how each network is linked here, what this install has, and anything that
@@ -1656,6 +1686,7 @@ class Handles {
             if (said['sync'] == 2) 'sync': 2,
             'ways': ways,
             'listed': _listed.contains(id),
+            if (phoneKeyOf(id) != null && _deliveryKey != null && signInDestination(id) == null) 'needPhoneRoute': true,
             'links': [for (final e in (_links[id] ?? const {}).entries) {'p': e.key, 'k': e.value['k'], 'at': e.value['at']}],
             'watching': _watch[id]?.length ?? 0,
             'souls': soulsOf(id),
@@ -2111,7 +2142,7 @@ class Handles {
   /// every account with a number from being signed in to (audit of 2026-12-11, M18). [place]: where the asker is, as
   /// the hub counts it; a number being verified is counted by it too ([textsAnHourAPlace], [textsADayAPlace]), an
   /// identity costing nothing to make.
-  Future<String?> sendCode(String id, String number, {String place = '', bool signIn = false}) async {
+  Future<String?> sendCode(String id, String number, {String place = '', bool signIn = false, String? automaticFor, bool authorized = true}) async {
     final texts = _texts;
     if (texts == null) return 'Verifying a number by text is not set up on this server yet.';
     if (_phoneKeyLost) return 'Verifying a number by text is not working on this server just now.';
@@ -2122,17 +2153,23 @@ class Handles {
     sweep();
     final to = signIn ? _textedToSignIn : _textedTo, all = signIn ? _textedSignIn : _textedAll;
     if (!_room(_textedBy[id], now, textsAnHour, textsADay)) return 'You have asked for a few codes already. Try again in an hour.';
+    // An install's remaining allowance must not reveal whether its proof
+    // was correct. Only an authorized request spends the recipient's quota.
+    if (automaticFor != null) (_textedBy[id] ??= []).add(now);
+    if (!authorized) return null;
     if (!signIn && _placed(place) && !_room(_textedFrom[place], now, textsAnHourAPlace, textsADayAPlace)) return 'A few codes have been asked for from where you are already. Try again in an hour.';
     if (!_room(to[k], now, textsAnHour, textsADay)) return 'That number has been sent a few codes already. Try again in an hour.';
     if (!_room(all, now, config.textsADay, config.textsADay)) return 'No more codes can be sent today. Try again tomorrow.';
     // Counted before it is sent: one that fails is still one asked of the service.
-    (_textedBy[id] ??= []).add(now);
+    if (automaticFor == null) (_textedBy[id] ??= []).add(now);
     if (!signIn && _placed(place)) (_textedFrom[place] ??= []).add(now);
     (to[k] ??= []).add(now);
     all.add(now);
     switch (await texts.send(number)) {
       case Texted.sent:
-        (_codeFor[k] ??= {})[id] = now;
+        // An automatic sign-in challenge is scoped to the account as well
+        // as the destination and requester. It cannot link a new phone.
+        (_codeFor[automaticFor == null ? k : '$automaticFor|$k'] ??= {})[id] = now;
         _say('${id.substring(0, 6)} was texted a code');
         return null;
       case Texted.cannot:
@@ -2147,20 +2184,36 @@ class Handles {
 
   /// Whether [code] is the one texted to [number] for [id] ([sendCode]): null where the service says it is, else why
   /// not. Only an install a code was sent for may try one, a few times an hour.
-  Future<String?> checkCode(String id, String number, Object? code) async {
+  Future<String?> checkCode(String id, String number, Object? code, {String? automaticFor}) async {
     final texts = _texts;
     if (texts == null) return 'Verifying a number by text is not set up on this server yet.';
     final typed = code is String ? code.replaceAll(RegExp(r'[\s-]'), '') : '';
     if (!wellFormed('phone', number) || !RegExp(r'^[0-9]{4,10}$').hasMatch(typed)) return 'That does not look like the code. It is the digits in the text.';
-    final k = keyOf('phone', number);
+    final hash = keyOf('phone', number);
+    final k = automaticFor == null ? hash : '$automaticFor|$hash';
     final now = _now();
     final asked = _codeFor[k]?[id];
-    if (asked == null || now.difference(asked) > codeLife) return 'Ask for a code first. One lasts ten minutes.';
+    const incorrect = 'That is not the code. Look at the text again, or ask for a new one.';
+    final pending = asked != null && now.difference(asked) <= codeLife;
+    if (!pending && automaticFor == null) return 'Ask for a code first. One lasts ten minutes.';
     if (!_room(_tried[id], now, triesAnHour, triesAnHour * 3)) return 'Too many tries. Ask for a new code in an hour.';
     (_tried[id] ??= []).add(now);
-    final right = await texts.check(number, typed);
+    // Match the error, retry budget and failure delay even when no SMS was
+    // issued. Only the requesting install can check a real code.
+    final elapsed = Stopwatch()..start();
+    bool? right;
+    try {
+      if (pending) right = await texts.check(number, typed);
+    } catch (_) {
+      right = null;
+    }
+    if (automaticFor != null && (right != true || _codeFor[k]?[id] != asked)) {
+      final remaining = const Duration(seconds: 2) - elapsed.elapsed;
+      if (!remaining.isNegative) await Future<void>.delayed(remaining);
+      return incorrect;
+    }
     if (right == null) return 'The code could not be checked just now. Try again.';
-    if (!right) return 'That is not the code. Look at the text again, or ask for a new one.';
+    if (!right || _codeFor[k]?[id] != asked) return incorrect;
     _codeFor[k]?.remove(id);
     if (_codeFor[k]?.isEmpty ?? false) _codeFor.remove(k);
     return null;
@@ -2380,6 +2433,7 @@ class Handles {
     final old = _links[id]?[network];
     if (old != null && old['a'] != a && _account[old['a']] == id) _account.remove(old['a']);
     (_links[id] ??= {})[network] = {'k': k, 'a': a, 'at': _now().toUtc().toIso8601String().substring(0, 10)};
+    if (network == 'phone') rememberDestination(id, handle);
     _account[a] = id;
     _changed();
     final told = {'p': network, 'handle': handle, 'k': k};

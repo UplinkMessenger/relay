@@ -178,6 +178,61 @@ void main() {
     expect(await ask(fresh.id, {'dir': 'acct-get', 'name': 'maya', 'number': '+14155550100', 'code': '100002'}), containsPair('dir', 'err'));
   });
 
+  test('automatic SMS requires the password, hides the number and needs this install’s fresh code', () async {
+    final maya = Who(), fresh = Who();
+    const number = '+14155550100';
+    await claim(maya, 'maya');
+    await verify(maya, number);
+    await ask(maya.id, maya.put(maya.id));
+    final found = await ask(fresh.id, {'dir': 'acct-find', 'name': 'maya'});
+    expect(found['autoText'], isTrue);
+    expect(jsonEncode(found), isNot(contains('0100')));
+    final before = texts.count;
+    final request = {'dir': 'acct-text', 'auto': true, 'name': 'maya'};
+    final no = await ask(fresh.id, {...request, 'auth': hexOf(_proof('wrong'))});
+    expect(texts.count, before);
+    final yes = await ask(fresh.id, {...request, 'auth': right, 'number': '+14155550199'});
+    expect(yes, {'dir': 'acct-text', 'name': 'maya', 'requested': true});
+    expect(no, yes);
+    expect(texts.count, before + 1);
+    final code = texts.sent[number]!;
+    final get = {'dir': 'acct-get', 'name': 'maya', 'auth': right, 'auto': true, 'code': code};
+    expect(await ask(Who().id, get), contains('err'));
+    expect(await ask(fresh.id, {...get, 'code': '999999'}), contains('err'));
+    expect(await handles.checkCode(fresh.id, number, code), isNotNull);
+    expect((await ask(fresh.id, get))['blob'], pwBlob('PW'));
+    expect(await ask(fresh.id, get), contains('err'));
+  });
+
+  test('only a verified phone can restore the sealed SMS route on an old link', () async {
+    final maya = Who();
+    const number = '+14155550100';
+    await claim(maya, 'maya');
+    await verify(maya, number);
+    handles.save();
+    final file = File('${dir.path}/handles.json');
+    final stored = file.readAsStringSync();
+    expect(stored, isNot(contains(number)));
+    expect((Handles(dataDir: dir)..load()).signInDestination(maya.id), number);
+    final data = jsonDecode(stored);
+    data['links'][maya.id]['phone'].remove('sms');
+    file.writeAsStringSync(jsonEncode(data));
+    final older = Handles(dataDir: dir, texts: texts)..load();
+    older.came(maya.id, tellOf(maya.id));
+    await older.said(maya.id, {'dir': 'hello'});
+    expect(last(maya.id)['needPhoneRoute'], isTrue);
+    await older.said(maya.id, {'dir': 'phone-route', 'number': '+14155550199'});
+    expect(older.signInDestination(maya.id), isNull);
+    await older.said(maya.id, {'dir': 'phone-route', 'number': number});
+    expect(older.signInDestination(maya.id), number);
+    await older.said(maya.id, {'dir': 'hello'});
+    expect(last(maya.id), isNot(contains('needPhoneRoute')));
+    expect(jsonEncode(last(maya.id)), isNot(contains(number)));
+    await older.said(maya.id, {'dir': 'unlink', 'p': 'phone'});
+    older.save();
+    expect((Handles(dataDir: dir)..load()).signInDestination(maya.id), isNull);
+  });
+
   test('the password\'s blob only for the proof of the password: nobody takes it away to try passwords against', () async {
     final maya = Who();
     await claim(maya, 'maya');

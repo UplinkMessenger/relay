@@ -186,6 +186,12 @@ class _ToFile implements Sink<List<int>> {
 class PhoneKey {
   PhoneKey._(this._secret);
 
+  /// For a relay with no persistent data folder.
+  factory PhoneKey.temporary() {
+    final random = Random.secure();
+    return PhoneKey._(List.generate(32, (_) => random.nextInt(256)));
+  }
+
   final List<int> _secret;
 
   static final Map<String, PhoneKey?> _known = {};
@@ -235,6 +241,21 @@ class PhoneKey {
   static void forgetForTest() => _known.clear();
 
   static final _hex64 = RegExp(r'^[0-9a-f]{64}$');
+
+  /// A single 32-byte record for the existing keyed permutation. The first
+  /// half is random, the second is the padded E.164 address (up to 16 bytes).
+  /// A destination must also match the verified link's independent hash.
+  String sealDestination(String number) {
+    if (!RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(number)) throw ArgumentError('Invalid SMS destination');
+    final random = Random.secure();
+    final record = [for (var i = 0; i < 16; i++) random.nextInt(256), ...number.padRight(16).codeUnits];
+    return seal(hexOf(record), cache: false);
+  }
+
+  String? openDestination(String kept) {
+    if (!_hex64.hasMatch(kept)) return null;
+    return String.fromCharCodes(_bytes(open(kept)).skip(16)).trimRight();
+  }
 
   List<int> _round(int n, List<int> half) => _hmac(_secret, [...utf8.encode('ghost-phone-key v1|$n|'), ...half]).sublist(0, 16);
 

@@ -1008,7 +1008,7 @@ void main() {
       await code(alice, hers, sent);
       expect(last(alice, 'err')!['about'], 'code');
 
-      // What is kept is the number's hash, never the number.
+      // Both the verified hash and the SMS route are sealed on disk.
       t.save();
       final kept = File('${dir.path}/handles.json').readAsStringSync();
       expect(kept, isNot(contains('5550100199')));
@@ -1044,6 +1044,8 @@ void main() {
       await text(bob, hers);
       await code(bob, hers, net.texted[hers]!);
       expect(t.linked, 1);
+      expect(t.signInDestination(alice), isNull);
+      expect(t.signInDestination(bob), hers);
       await t.said(alice, {'dir': 'hello'});
       expect(last(alice, 'hello')!['links'], isEmpty);
       await t.said(bob, {'dir': 'hello'});

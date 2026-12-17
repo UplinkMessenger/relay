@@ -7,7 +7,7 @@ import 'handles.dart' show Fetch;
 /// number to verify so it can't be spoofed"; docs/me.md in the app).
 ///
 /// The code is made, sent and checked by the service. This server passes a number on to be texted and a code on to
-/// be checked, and keeps neither: so nothing here can say what a code was, and a number typed into the app is not
+/// be checked. It keeps no code. Only a verified link can hold a sealed SMS destination. A number typed into the app is not
 /// taken as the app's own until the service says the code that reached that number came back.
 abstract class TextCodes {
   /// Texts [number] (E.164: "+", country code, digits) a code.

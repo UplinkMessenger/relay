@@ -27,8 +27,8 @@ import 'sha256.dart';
 ///   cannot be replayed from another connection) and the time (ten minutes either way).
 /// - **Signing in by username** (`acct-find`, then `acct-get`): the username's holder is looked up (handles.dart) and its
 ///   account found. Where that identity verified a phone number, the password's blob is handed over only after a fresh
-///   code texted to that number is checked (handles.dart's texting and its limits; `acct-text` asks for it, with the
-///   number typed, which has to be the one verified). Either way the blob goes only to an install that shows it knows
+///   code texted to that number is checked. `acct-text` accepts a password proof to use the sealed destination,
+///   or the verified number typed on an older app or link. The blob goes only to an install that shows it knows
 ///   the password: `acct-find` gives the blob's Argon2id settings and salt, the install makes the key and from it a
 ///   proof (HKDF), and `acct-get` carries the proof, whose SHA-256 the account keeps (`pwv`). So nobody can take the
 ///   blob away and try passwords against it; guesses come here, a few an hour for each account.
@@ -982,7 +982,13 @@ class Accounts {
           // not this account's can see whether it is the old one's, and say the account moved (acct-get, below).
           final from = _tombTo[account.$1];
           final was = from == null ? null : _tombs[from];
-          tell({'dir': 'acct-find', 'name': name, 'phone': _phoneOf(account.$2) != null, if (approval) 'approve': true, 'kdf': ?_kdfOf(account.$2['pw']), if (was != null && was['kdf'] != null) 'was': {'day': was['day'], 'kdf': was['kdf']}});
+          tell({
+            'dir': 'acct-find', 'name': name, 'phone': _phoneOf(account.$2) != null,
+            if (handles?.signInDestination(account.$2['id'] as String) != null) 'autoText': true,
+            if (approval) 'approve': true,
+            'kdf': ?_kdfOf(account.$2['pw']),
+            if (was != null && was['kdf'] != null) 'was': {'day': was['day'], 'kdf': was['kdf']},
+          });
         case 'acct-text':
           // Texts a code to the account's verified number, for acct-get to check.
           final name = said['name'];
@@ -995,6 +1001,25 @@ class Accounts {
           }
           final phone = _phoneOf(account.$2);
           if (phone == null) return err('That account has no verified number.');
+          if (said['auto'] == true) {
+            final to = h.signInDestination(account.$2['id'] as String);
+            if (to == null) return tell({'dir': 'acct-text', 'name': name, 'manual': true});
+            if (!_room(_gets, id, now, getsAnHour)) return err('Too many tries for this account. Try again in an hour.');
+            final refused = _mayGuess('p', account.$1, place, now, count: true);
+            if (refused != null) return err(refused);
+            final auth = _unhex(said['auth']);
+            final pwv = _unhex(account.$2['pwv']);
+            // As for device approval, neither the response, the time the SMS
+            // provider takes, nor a refund of a guess discloses a correct proof.
+            tell({'dir': 'acct-text', 'name': name, 'requested': true});
+            final authorized = auth != null && auth.length == 32 && pwv != null && _same(sha256(auth), pwv);
+            try {
+              await h.sendCode(id, to, place: place, signIn: true, automaticFor: account.$1, authorized: authorized);
+            } catch (_) {
+              _say('sign-in text service unavailable');
+            }
+            return;
+          }
           final number = said['number'] is String ? Handles.tidyNumber(said['number'] as String) : '';
           // The number has to be the one verified: this server texts no other on an account's behalf.
           final wrong = _wrongNumber(id, account.$1, phone, number, now, place);
@@ -1024,7 +1049,6 @@ class Accounts {
           // ([quiet]: without the phone, nobody can try passwords against an account with a number, as before).
           var waits = approval && phone == null && !approved, quiet = false;
           if (phone != null && !approved && (passed == null || now.difference(passed) > passedFor)) {
-            final number = said['number'] is String ? Handles.tidyNumber(said['number'] as String) : '';
             if (said['code'] == null) {
               // Nobody to ask on an account with a number: the code, as ever. The wait that lets a password in where
               // nobody is left to approve ([laterFor]) is never a way round a verified number.
@@ -1032,10 +1056,25 @@ class Accounts {
               if (!approval || said['wait'] != true || listed is! List || listed.isEmpty) return tell({'dir': 'acct-get', 'name': name, 'phone': true});
               waits = quiet = true;
             } else {
-              final wrong = _wrongNumber(id, account.$1, phone, number, now, place);
-              if (wrong != null) return err(wrong);
-              final problem = await handles!.checkCode(id, number, said['code']);
+              final automatic = said['auto'] == true;
+              final owner = account.$2['id'] as String;
+              final number = automatic ? handles!.signInDestination(owner) : Handles.tidyNumber(said['number'] is String ? said['number'] as String : '');
+              if (number == null) return tell({'dir': 'acct-get', 'name': name, 'phone': true});
+              if (!automatic) {
+                final wrong = _wrongNumber(id, account.$1, phone, number, now, place);
+                if (wrong != null) return err(wrong);
+              }
+              final problem = await handles!.checkCode(id, number, said['code'], automaticFor: automatic ? account.$1 : null);
               if (problem != null) return err(problem);
+              if (!identical(_accounts[account.$1], account.$2) || _phoneOf(account.$2) != phone) {
+                return err('This account changed. Sign in again.');
+              }
+              if (automatic) {
+                // A valid code completes the proof counted at acct-text.
+                _wasRight('p', account.$1, place);
+              } else {
+                handles!.rememberDestination(owner, number);
+              }
               // The code is used up: tries at the password for the next few minutes need no other.
               _passed[passedKey] = now;
             }
