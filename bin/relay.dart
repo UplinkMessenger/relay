@@ -127,7 +127,8 @@ Future<void> _main(List<String> args) async {
   // rest: files.dart), each with a default where it is not set. With circles on (GHOST_FED_CIRCLES), a circle's
   // spaces also have its circle relays' room, their files' chunks placed on them over their links (circle_relays.dart;
   // the app's docs/CIRCLE_RELAYS.md, section 5).
-  final files = Files(dir: Directory('${data.path}/files'), config: FilesConfig.fromEnvironment(env), verbose: verbose, circles: federation != null && fedConfig.circles ? federation.circleLink : null);
+  final circleLink = federation != null && fedConfig.circles ? federation.circleLink : null;
+  final files = Files(dir: Directory('${data.path}/files'), config: FilesConfig.fromEnvironment(env), verbose: verbose, circles: circleLink);
   // Whose a circle's room is, for a relay's grant to keep it (audit of 2026-12-11, M3): the owner of the circle's Files
   // space here, where it has one.
   federation?.ownerOfRoom = files.ownerOfCircleRoom;
@@ -175,9 +176,6 @@ Future<void> _main(List<String> args) async {
   // disk given them in GHOST_FED_CIRCLE_DISK (bytes; none unless set) divided evenly between the circles it holds a
   // grant for.
   final circleDisk = int.tryParse(env['GHOST_FED_CIRCLE_DISK'] ?? '') ?? 0;
-  if (federation != null && fedConfig.grantsFile.isNotEmpty && circleDisk > 0) {
-    federation.circleStore = CircleStore(dir: Directory('${data.path}/circles'), disk: () => circleDisk, circles: () => federation.ownGrantRooms);
-  }
   if (federation == null) {
     for (final p in fedConfig.problems) {
       stderr.writeln('relay: $p');
@@ -207,7 +205,16 @@ Future<void> _main(List<String> args) async {
   // Where this relay is, where its keeper says (GHOST_PLACE, GHOST_PLACE_AT; lib/place.dart): said in the hello, for an
   // app's relay map.
   final place = RelayPlace.fromEnvironment(env);
-  final hub = Hub(verbose: verbose, handles: handles, pushes: pushes, invites: invites, accounts: accounts, words: words, turn: turn, helpers: helpers, federation: federation, names: names, dataDir: data, keepHeld: keepHeld, roomMost: roomMost, hops: hostsHop != null, onion: onion, place: place, moves: moves);
+  final hub = Hub(verbose: verbose, handles: handles, pushes: pushes, invites: invites, accounts: accounts, words: words, turn: turn, helpers: helpers, federation: federation, names: names, dataDir: data, keepHeld: keepHeld, roomMost: roomMost, hops: hostsHop != null, onion: onion, place: place, moves: moves,
+      circles: circleLink == null ? null : CircleCopies(circleLink));
+  if (federation != null && fedConfig.grantsFile.isNotEmpty && circleDisk > 0) {
+    federation.circleStore = CircleStore(
+      dir: Directory('${data.path}/circles'), disk: () => circleDisk,
+      circles: () => federation.ownGrantRooms,
+      keepGranted: keepHeld ? hub.keepGranted : null,
+      diskOk: () => !hub.persistenceDegraded,
+    );
+  }
   // The app in a browser (web_app.dart): the folder `flutter build web` made, where one is named (--web, or
   // GHOST_WEB_DIR); without it there is no /app/. The page and the hub are then one address, as a browser needs.
   final webDir = option('web', env['GHOST_WEB_DIR'] ?? '');
@@ -293,7 +300,6 @@ Future<void> _main(List<String> args) async {
   // once a day out of GHOST_STARDUST_STORAGE_POOL (2,000 unless it says), held 30 days where the buckets are on, to the
   // keeper each relay's card names. Off by default.
   final storagePoolSaid = int.tryParse((env['GHOST_STARDUST_STORAGE_POOL'] ?? '').trim());
-  final circleLink = federation != null && fedConfig.circles ? federation.circleLink : null;
   // Only with the buckets on (review of 2026-12-13, L2): every day's pay is held 30 days and can be taken back, never
   // given at once.
   if (env['GHOST_STORAGE_PAY'] == '1' && (circleLink == null || buckets == null)) stderr.writeln('GHOST_STORAGE_PAY=1 needs GHOST_FED_CIRCLES=on and the Stardust buckets: storage pay is off.');

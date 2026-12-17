@@ -22,6 +22,12 @@ services:
     expose:
       - "8787"
     mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8787/readyz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   caddy:
     image: caddy:2

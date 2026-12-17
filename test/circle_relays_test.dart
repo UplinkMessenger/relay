@@ -461,11 +461,55 @@ void main() {
       await boot();
       near = Hub();
       mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb, hub: near);
-      copies = CircleCopies(mem.link);
+      copies = CircleCopies(mem.link, copyMail: true);
       official = Hub(circles: copies);
     });
 
     List<int> roomFrame(int kind, String room, List<int> payload) => [kind, ...unhex(room), ...payload];
+
+    test('granted history survives restart, respects its budget and stops on revocation', () async {
+      final data = Directory('${dir.path}/history')..createSync();
+      final grants = {circle};
+      Hub openHub() => Hub(dataDir: data, keepHeld: true, memoryMost: 0, roomKeepBytes: 64)
+        ..copyGrants = (() => grants)
+        ..start();
+      final hub = openHub();
+      final receiver = CircleStore(dir: data, disk: () => 1000, circles: () => grants, keepGranted: hub.keepGranted);
+      final kim = Install(), lee = Install();
+      final frame = [Hub.toRoom, ...unhex(circleRoom), ...unhex(kim.id), 7];
+      final first = ChunkFrames.keep(circle, circleRoom, hexOf(sha256(utf8.encode(token))), DateTime.now().millisecondsSinceEpoch, frame);
+      expect(receiver.answer({...first, 'id': 1})?['a'], 'ok');
+      expect(receiver.answer({...first, 'id': 2})?['a'], 'ok', reason: 'retry of a lost receipt');
+      expect(hub.copiedBytes(circle), frame.length);
+      expect(receiver.answer({...first, 'id': 3, 'at': (first['at'] as int) + 1})?['a'], 'full');
+      await hub.stopAsync();
+      final cold = openHub();
+      addTearDown(cold.stopAsync);
+      expect(cold.copiedBytes(circle), frame.length);
+      await lee.signInTo(cold);
+      lee.say({'join': circleRoom, 'token': token, 'after': 0});
+      await pumpEventQueue();
+      expect(lee.frames.single, frame);
+      grants.clear();
+      final other = Install();
+      await other.signInTo(cold);
+      other.say({'join': circleRoom, 'token': token, 'after': 0});
+      await pumpEventQueue();
+      expect(other.frames, isEmpty);
+      cold.sweep();
+      expect(cold.copiedBytes(circle), 0);
+    });
+
+    test('shared membership alone never sends private mail to a circle relay', () async {
+      final ordinary = CircleCopies(mem.link);
+      final first = Install(), second = Install();
+      ordinary.joined(first.id, circleRoom);
+      ordinary.joined(second.id, circleRoom);
+      ordinary.held(second.id, Uint8List.fromList([Hub.toPeer, ...unhex(first.id), 1]), DateTime.now());
+      await ordinary.settled();
+      expect(near.heldCount, 0);
+      expect(mem.sent.where((m) => m['t'] == 'held-put'), isEmpty);
+    });
 
     test('a circle\'s room kept on the official relay is kept on its circle relay too, and a member catches up from either', () async {
       final kim = Install(), lee = Install();

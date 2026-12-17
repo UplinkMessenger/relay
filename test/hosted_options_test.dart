@@ -323,7 +323,7 @@ void main() {
       await net.settle();
       final link = r.fed.viaLink!;
       expect([link.linked, link.stays, link.why], [false, false, 'not a relay that talks to others']);
-      expect(link.next, net.clock.add(const Duration(seconds: 5)));
+      expect(link.next!.difference(net.clock).inMilliseconds, inInclusiveRange(4000, 5000));
       // Nothing answers there at all: down.
       net.hubs.remove('wss://v.test/hub');
       await net.pass(const Duration(seconds: 6));

@@ -943,7 +943,10 @@ class Federation {
 
   /// On a circle relay: the room hashes of the circles it shows a grant for now, what its [circleStore] keeps shares
   /// for.
-  Iterable<String> get ownGrantRooms => {for (final g in _ownGrants) if (g['room'] is String) g['room'] as String};
+  Iterable<String> get ownGrantRooms {
+    final now = _now().millisecondsSinceEpoch;
+    return {for (final g in _ownGrants) if (g['room'] is String && g['until'] is int && (g['until'] as int) > now) g['room'] as String};
+  }
 
   /// What a circle relay says on its links when its grants change: the grants, and its keeper's card where it has one
   /// (storage_pay.dart: who is paid for the storage it gives).
@@ -2557,7 +2560,7 @@ class Federation {
     peer.dialling = false;
     peer.why = why;
     peer.failures++;
-    peer.nextTry = now.add(backoff(peer.failures));
+    peer.nextTry = now.add(backoff(peer.failures) * (0.8 + 0.2 * _random.nextDouble()));
     if (refused) peer.refusedUntil = now.add(refusedFor);
     for (final ask in peer.asks.toList()) {
       ask.answer({'none': true, 'why': refused ? (why == 'off' ? 'off' : 'refused') : why});
@@ -2924,6 +2927,9 @@ class Federation {
 
   /// Whether this relay's people's rooms are on another relay that is linked now: what they say of rooms goes there.
   bool get roomsAway => rooms.roomsAway;
+
+  /// An isolated satellite cannot make authoritative directory or room changes.
+  bool get requiresRoomHome => config.roomHome.isNotEmpty && !_isSelfUrl(config.roomHome);
 
   /// The number of the link to the rooms' relay a connection signing in now goes there over; null where none is up.
   int? get homeLinkNumber => rooms.homeLinkNumber;

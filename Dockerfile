@@ -5,7 +5,7 @@
 #     --env-file relay.env --restart unless-stopped ghost-relay
 #
 # Or deploy/compose.yaml, which adds Caddy for TLS (and coturn for calls, if you want it).
-# The relay uses nothing but Dart's own library, so the build fetches nothing beyond the Dart image itself.
+# Dart dependencies resolve offline. The runtime installs curl and the system CA bundle.
 
 FROM dart:3.11 AS build
 WORKDIR /src
@@ -17,9 +17,9 @@ COPY lib ./lib
 RUN sed -i '/^dev_dependencies:/,$d' pubspec.yaml && dart pub get --offline
 RUN mkdir -p /out/data && dart compile exe bin/relay.dart -o /out/ghost-relay
 
-# The compiled program needs only the C library and certificates, which /runtime/ in the Dart image provides.
-FROM scratch
-COPY --from=build /runtime/ /
+# APNs uses the HTTP/2 client in curl. Keep the runtime unprivileged.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ghost-relay /app/ghost-relay
 # What it keeps (pairings, usernames, sealed backups, Files, the Marketplace) lives in /data, owned by the user it runs
 # as: never root.

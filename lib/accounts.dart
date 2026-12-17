@@ -735,9 +735,12 @@ class Accounts {
   /// Written when something changed, before this returns (the hub calls this every ten minutes and as it stops):
   /// on this thread, and owner-only (L23).
   void save() {
+    _saveSoon?.cancel();
+    _saveSoon = null;
+    _triesSoon?.cancel();
+    _triesSoon = null;
     if (_triesDirty && _triesKept != null) {
-      _triesDirty = false;
-      _triesKept.now({'v': 1, 'tries': _tries});
+      _triesDirty = !_triesKept.now({'v': 1, 'tries': _tries});
     }
     final f = _file;
     if (f == null || !_dirty || _unreadable) return;
@@ -745,6 +748,12 @@ class Accounts {
   }
 
   Map<String, Object?> _all() => {'v': 1, 'accounts': _accounts, if (_tombs.isNotEmpty) 'tombs': _tombs};
+
+  bool get degraded => _unreadable || (_whole?.degraded ?? false) || (_triesKept?.degraded ?? false);
+  Future<void> settled() async {
+    await _whole?.settled();
+    await _triesKept?.settled();
+  }
 
   late final KeptWhole? _whole = _file == null ? null : KeptWhole(_file as File);
   DateTime? _savedAt;
@@ -761,6 +770,7 @@ class Accounts {
     _generation++;
     if (_file == null || _unreadable) return;
     void write() {
+      if (!_dirty) return;
       _savedAt = DateTime.now();
       if (_bytes <= writtenHerePast) return save();
       final at = _generation;

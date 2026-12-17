@@ -167,7 +167,10 @@ class Relay {
   int get channelCount => _channels.length;
 
   /// Starts listening; the port it got (ask for 0 to be given a free one).
+  bool _started = false, _draining = false;
+
   Future<int> start({String host = '127.0.0.1', int port = 8787}) async {
+    _draining = _started = false;
     _load();
     final server = await HttpServer.bind(host, port);
     _server = server;
@@ -185,11 +188,14 @@ class Relay {
     stardust?.start();
     await market?.start();
     _sweeper = Timer.periodic(const Duration(minutes: 1), (_) => sweep());
+    _started = true;
     return server.port;
   }
 
   /// Stops every part, writes channels.json once more and closes each end's connection (going away).
   Future<void> stop() async {
+    _draining = true;
+    _started = false;
     _sweeper?.cancel();
     _saver?.cancel();
     await hub?.stopAsync();
@@ -230,6 +236,29 @@ class Relay {
       return _answerOnly(request, HttpStatus.badRequest);
     }
     try {
+      if (segments.length == 1 && const {'readyz', 'livez'}.contains(segments.first)) {
+        final shared = hub?.sharedReady ?? true;
+        final degraded = (hub?.persistenceDegraded ?? false) || (files?.degraded ?? false);
+        final low = hub?.traffic?.diskLow ?? false;
+        final ready = _started && !_draining && shared && !degraded && !low;
+        request.response
+          ..statusCode = ready || segments.first == 'livez' ? HttpStatus.ok : HttpStatus.serviceUnavailable
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+          ..write(jsonEncode({'ready': ready, 'draining': _draining, 'shared': shared,
+            'storage': hub?.storageMode ?? 'none', 'degraded': degraded,
+            'diskLow': low, 'roomPending': hub?.roomPending ?? 0, 'roomCommits': hub?.roomCommits ?? 0, 'roomRefusals': hub?.roomRefusals ?? 0,
+            'syncPending': hub?.handles?.pendingSync ?? 0, 'syncCommits': hub?.handles?.commits ?? 0,
+            'syncConflicts': hub?.handles?.conflicts ?? 0, 'syncQuota': hub?.handles?.quotaRefusals ?? 0,
+            'circleHistorySend': hub?.circles != null, 'circleHistoryReceive': hub?.federation?.circleStore?.keepGranted != null,
+            'circleChunks': hub?.federation?.circleStore != null, 'circleMailbox': hub?.federation?.circleStore?.holdCopy != null,
+            'historyAdmitted': hub?.circles?.admitted ?? 0, 'historyFailed': hub?.circles?.failed ?? 0,
+            'historyRetries': hub?.circles?.retried ?? 0,
+            'pushFailed': hub?.pushes?.failed ?? 0, 'pushDropped': hub?.pushes?.dropped ?? 0}));
+        await request.response.close();
+        return;
+      }
+      if (!_started || _draining) return _answerOnly(request, HttpStatus.serviceUnavailable);
       await _route(request, segments);
     } on FormatException {
       // A query's escapes, read further in: the asker's mistake, not the relay's, and nothing to log.

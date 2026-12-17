@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'market_form.dart';
+export 'market_form.dart' show formFormat;
+
 /// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart; Matt,
 /// 2026-11-20: "I would like users to be able to develop and submit their own plugins to our plugin marketplace and I'd
 /// like to be able to verify them for the store through a review process").
@@ -391,7 +394,15 @@ bool developerOk(String name) => packUsernamePattern.hasMatch(name) && !name.con
   for (final k in pack.keys) {
     if (!packFields.contains(k)) add('unknown_field', '$k', '"$k" isn\'t a field of ghost-plugin/1.');
   }
-  if (pack['format'] != packFormat) add('format_unknown', 'format', 'format: this version of Uplink reads "$packFormat".');
+  if (pack['format'] == formFormat && pack['rules'] is Map && (pack['rules'] as Map).containsKey('form')) {
+    try {
+      PackForm.parse(pack);
+    } on FormatException catch (e) {
+      add('bad_form', 'rules.form', e.message);
+    }
+  } else if (pack['format'] != packFormat) {
+    add('format_unknown', 'format', 'Unsupported plugin format.');
+  }
 
   // Three readers of a field, each adding its own issues and returning null where the field won't do: text (any
   // string), words (a string within its length and of allowed characters), and list (strings, each once, each passed

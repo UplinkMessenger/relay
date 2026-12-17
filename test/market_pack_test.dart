@@ -68,6 +68,17 @@ String? bracketed(String src, int open) {
 List<String> stringsIn(String text) => [for (final m in RegExp(r"'([^'\\]*)'" '|' r'"([^"\\]*)"').allMatches(text)) m.group(1) ?? m.group(2)!];
 
 void main() {
+  test('form schema matches the author kit and excludes SMS rules', () {
+    expect(File('lib/market_form.dart').readAsStringSync(),
+        File('../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
+    final form = pack(changes: {
+      'format': formFormat, 'permissions': ['write'],
+      'rules': <String,Object?>{'form': {'fields': [{'id':'detail', 'kind':'text', 'label':'Detail'}], 'template':'{detail}'}}
+    }, drop: ['settings','links']);
+    expect(issues(form), isEmpty);
+    (form['rules'] as Map)['incoming'] = [];
+    expect(issues(form), contains(('bad_form','rules.form')));
+  });
   group('canonical JSON', () {
     // The app's vectors (lib/plugins/pack/canonical.dart): the relay's copy must give the same bytes and hashes.
     final vectors = [

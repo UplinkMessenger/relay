@@ -62,7 +62,11 @@ void main() {
     clock = DateTime.utc(2026, 12, 12, 10);
     accounts = open();
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() async {
+    accounts.save();
+    await accounts.settled();
+    dir.deleteSync(recursive: true);
+  });
 
   Future<String?> put(_Who w, int size) async {
     Map? got;
@@ -238,6 +242,8 @@ void main() {
     }
     expect(accounts.bytesKept, before);
     // And by its place: sixty accounts of twenty removals each are more than what one place may add in a day.
+    accounts.save();
+    await accounts.settled();
     dir.deleteSync(recursive: true);
     dir.createSync();
     accounts = open();

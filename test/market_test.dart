@@ -525,6 +525,7 @@ void main() {
         'ok': true,
         'market': 1,
         'format': 'ghost-plugin/1',
+        'formats': ['ghost-plugin/1','ghost-plugin/2'],
         'open': true,
         'limits': {'package': 262144, 'icon': 48000, 'shot': 1048576, 'shotSide': 2400, 'shots': 4, 'body': 6291456, 'notes': 1000},
         'labels': ['bills', 'codes', 'deliveries', 'events', 'filters', 'health', 'language', 'money', 'quiet', 'replies', 'safety', 'school', 'shopping', 'sorting', 'travel', 'work'],

@@ -48,6 +48,14 @@ void main() {
       }
 
       expect(await get('/'), (200, 'Ghost Messaging relay\n'));
+      final ready = await get('/readyz');
+      expect(ready.$1, 200);
+      final status = jsonDecode(ready.$2) as Map;
+      expect(status['ready'], isTrue);
+      expect(status['storage'], 'memory');
+      expect(status['circleHistoryReceive'], isFalse);
+      expect(status['circleMailbox'], isFalse);
+      expect((await get('/livez')).$1, 200);
       final market = await get('/market');
       expect(market.$1, 200);
       expect(jsonDecode(market.$2), containsPair('ok', true));

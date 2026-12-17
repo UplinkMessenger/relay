@@ -37,6 +37,38 @@ void main() {
     return (net, home, near);
   }
 
+  test('an edge forwards replay fences, admission receipts and versioned sync to one home', () async {
+    final (net, home, near) = await twoRelays();
+    final writer = Install(), reader = Install();
+    await writer.signIn(near);
+    writer.say({'join': room, 'token': token, 'replay': 1, 'after': 0});
+    await net.settle();
+    expect(writer.said.last['count'], 0);
+    expect(writer.frames.last.first, Hub.replayEnd);
+    writer.socket.add(Uint8List.fromList([Hub.toRoomConfirmed, ...unhex(room), 0, 0, 0, 5, 42]));
+    await net.settle();
+    expect(writer.said.last, containsPair('receipt', 5));
+    expect(writer.said.last['kept'], true);
+    expect([near.hub.keptIn(room), home.hub.keptIn(room)], [0, 1]);
+    await reader.signIn(near);
+    reader.say({'join': room, 'token': token, 'replay': 6, 'after': 0});
+    await net.settle();
+    expect(reader.said.last['count'], 1);
+    expect(reader.frames.map((f) => f.first), [Hub.toRoom, Hub.replayEnd]);
+    expect(reader.frames.map((f) => f.last), [42, 6]);
+    writer.say({'dir': 'sync-write', 'v': 2, 'rid': 7, 'slot': 0, 'base': '0', 'blob': 'sealed'});
+    await net.settle();
+    expect(writer.said.last, containsPair('rid', 7));
+    expect(writer.said.last['ok'], true);
+    expect([near.handles.keptBytes, home.handles.keptBytes], [0, 6]);
+    final sibling = Install.copyOf(writer);
+    await sibling.signIn(home, device: 'b' * 16);
+    sibling.say({'dir': 'sync-read', 'v': 2, 'slot': 0, 'rid': 8});
+    await net.settle();
+    expect(sibling.said.last['blob'], 'sealed');
+    expect(sibling.said.last['epoch'], writer.said.last['epoch']);
+  });
+
   test('someone on another relay is in the room with those on the rooms\' relay: who comes and goes, what is said, what was kept', () async {
     final (net, home, near) = await twoRelays();
     final x = Install(), y = Install(), z = Install();
@@ -96,7 +128,7 @@ void main() {
     expect(x.said.any((m) => m['room'] == room && m['went'] == y.id), isTrue, reason: 'the rooms\' relay let it go with the link');
   });
 
-  test('rooms joined here while the rooms\' relay was out of reach: closed once it is linked, to be joined there', () async {
+  test('rooms deferred while the rooms\' relay was out of reach: closed once it is linked, to be joined there', () async {
     final net = FakeNet();
     final urls = ['wss://home.test/hub', 'wss://near.test/hub'];
     net.down.add(urls.first);
@@ -105,7 +137,11 @@ void main() {
     await y.signIn(near);
     y.say({'join': room, 'token': token});
     await net.settle();
-    expect(y.said.last, containsPair('ok', true), reason: 'kept here meanwhile');
+    expect(y.said.last, containsPair('retry', true));
+    y.say({'dir': 'curl-keep', 'blob': 'isolated'});
+    await net.settle();
+    expect(y.said.last, containsPair('retry', true));
+    expect(near.handles.keptBytes, 0);
     TestRelay(net, 'home.test', seed: 1, keep: urls);
     net.down.remove(urls.first);
     await net.pass(const Duration(minutes: 11));

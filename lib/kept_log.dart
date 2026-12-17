@@ -129,7 +129,7 @@ class KeptLog {
 
   /// Reads what is kept, in order; [whole] reads a file of the kind written before (one JSON object), where there is
   /// one. A file that can't be read is started again from nothing (and written anew from the next [flush]).
-  LinkedHashMap<String, Object?> load({Iterable<MapEntry<String, Object?>> Function(Map whole)? whole}) {
+  LinkedHashMap<String, Object?> load({bool strict = false, Iterable<MapEntry<String, Object?>> Function(Map whole)? whole}) {
     final out = LinkedHashMap<String, Object?>();
     _lines = 0;
     _needsReconcile = false;
@@ -158,6 +158,12 @@ class KeptLog {
           return out;
         }
       } catch (_) {}
+    }
+    if (strict && (text.isEmpty || !text.endsWith('\n') || text.contains('\uFFFD') ||
+        const LineSplitter().convert(text).any((line) => !_isValidLogLine(line)))) {
+      _requireRewrite();
+      _generation++;
+      return out;
     }
     replay(text, out);
     _lines = '\n'.allMatches(text).length;

@@ -65,6 +65,38 @@ class _Install {
 Future<void> _settle() => Future<void>.delayed(const Duration(milliseconds: 200));
 
 void main() {
+  test('only eight wakes run at once and removed queued devices stay removed', () async {
+    final release = Completer<void>();
+    var attempts = 0;
+    final p = Pushes(send: (_, _) async {
+      attempts++;
+      await release.future;
+      return true;
+    });
+    for (var i = 0; i < 12; i++) {
+      p.said('person$i', {'apns': i.toRadixString(16) * 64});
+      p.held('person$i');
+    }
+    expect(attempts,8);
+    p.said('person11',null);
+    release.complete();
+    await pumpEventQueue();
+    expect(attempts,11);
+  });
+
+  test('failing push persistence keeps the change dirty until a successful retry', () {
+    final dir = Directory.systemTemp.createTempSync('relay-push-');
+    addTearDown(() => dir.deleteSync(recursive:true));
+    final p = Pushes(dataDir: dir);
+    final blocker = Directory('${dir.path}/pushes.json')..createSync();
+    p.said('device',{'apns':'ab' * 32});
+    expect(p.degraded,isTrue);
+    blocker.deleteSync();
+    p.flush();
+    expect(p.degraded,isFalse);
+    expect(Pushes(dataDir:dir).registered,1);
+  });
+
   late Relay relay;
   late Hub hub;
   late String url;

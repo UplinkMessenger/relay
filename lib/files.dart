@@ -251,25 +251,35 @@ class Files {
   }
 
   /// Writes [s]'s meta.json now (to a file beside, renamed over), in place of any save still to come.
-  void _saveNow(_Space s) {
+  final _unsaved = <String>{};
+  bool get degraded => _unsaved.isNotEmpty;
+
+  bool _saveNow(_Space s) {
     s.saver?.cancel();
     s.saver = null;
     // A space removed meanwhile is not brought back by a save that was still to come.
-    if (s.removed) return;
+    if (s.removed) {
+      _unsaved.remove(s.id);
+      return true;
+    }
     try {
       final d = _dirOf(s.id)..createSync(recursive: true);
       final tmp = File('${d.path}/meta.json.tmp')..writeAsStringSync(jsonEncode(s.toJson()));
       tmp.renameSync('${d.path}/meta.json');
+      _unsaved.remove(s.id);
+      return true;
     } catch (err) {
       stderr.writeln('files: ${s.id.substring(0, 6)}/meta.json could not be written: $err');
+      _unsaved.add(s.id);
+      if (_sweeper != null) _saveSoon(s);
+      return false;
     }
   }
 
-  /// Writes [s]'s meta.json two seconds after its last change, so a run of pieces or log lines is one write.
+  /// Writes [s]'s meta.json within two seconds of its first change, so a run of pieces or log lines is one write.
   void _saveSoon(_Space s) {
     if (s.removed) return;
-    s.saver?.cancel();
-    s.saver = Timer(const Duration(seconds: 2), () => _saveNow(s));
+    s.saver ??= Timer(const Duration(seconds: 2), () => _saveNow(s));
   }
 
   // --- answering -------------------------------------------------------------------------------------------------------
@@ -698,11 +708,12 @@ class Files {
       if (said != null) _learn(s, who, said);
       _learnCircle(s, who, circle);
       await _freshRooms(s);
-      _saveNow(s);
+      if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
       _say('${id.substring(0, 6)} made');
       return _answer(r, HttpStatus.created, _info(s));
     }
     if (s == null || s.hash != hash) return _refuse(r, HttpStatus.notFound, 'No such space.');
+    if (_unsaved.contains(id)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
     _touch(s);
 
     if (parts.length == 1) {
@@ -773,7 +784,7 @@ class Files {
             s.logBytes = 0;
             s.seq = 0;
             s.marks = null;
-            _saveNow(s);
+            if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
           }
         } finally {
           turn.complete();
@@ -818,7 +829,7 @@ class Files {
         _used += size;
         Directory('${_dirOf(s.id).path}/blobs').createSync(recursive: true);
         _blobFile(s.id, bid, part: true).writeAsBytesSync(const []);
-        _saveNow(s);
+        if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
         return _answer(r, HttpStatus.created, {'id': b.id, 'have': 0});
       case 'blobs' when parts.length >= 3:
         final b = s.blobs[parts[2]];
@@ -847,7 +858,7 @@ class Files {
             if (s.removed || s.blobs[b.id] != b) return _refuse(r, HttpStatus.notFound, 'No such file.');
           }
           _dropBlob(s, b);
-          _saveNow(s);
+          if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
           return _answer(r, HttpStatus.ok, {'ok': true});
         }
         if (parts.length == 4 && parts[3] == 'state' && method == 'GET') return _answer(r, HttpStatus.ok, {'have': b.have, 'size': b.size, 'done': b.done});
@@ -860,7 +871,7 @@ class Files {
           if (b.writing || b.have != b.size) return _refuse(r, HttpStatus.conflict, 'Not all of it is here yet.');
           await _blobFile(s.id, b.id, part: true).rename(_blobFile(s.id, b.id).path);
           b.done = true;
-          _saveNow(s);
+          if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
           _placeOnCircle(s, b);
           return _answer(r, HttpStatus.ok, {'have': b.have, 'done': true});
         }
@@ -1254,12 +1265,15 @@ class Files {
       return;
     }
     b.chunks = chunks;
+    if (!_saveNow(s)) {
+      b.chunks = null;
+      return;
+    }
     _used -= b.size;
     _placedIn[room] = (_placedIn[room] ?? 0) + b.size;
     try {
       _blobFile(s.id, b.id).deleteSync();
     } catch (_) {}
-    _saveNow(s);
     _say('${s.id.substring(0, 6)} placed ${b.id.substring(0, 6)} on ${{for (final c in chunks) ...c.relays}.length} circle relays');
   }
 

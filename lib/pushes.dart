@@ -37,6 +37,24 @@ class Pushes {
   /// `install|device` -> its token (a key from before devices, the install alone, is read as `install|`).
   final Map<String, ({String token, bool sandbox, String day})> _tokens = {};
 
+  // Keep the disk format unchanged. Each install has at most devicesMost current keys.
+  final Map<String, List<String>> _devices = {};
+
+  void _put(String key, ({String token, bool sandbox, String day}) value) {
+    if (!_tokens.containsKey(key)) (_devices[_idOf(key)] ??= []).add(key);
+    _tokens[key] = value;
+  }
+
+  void _forget(String key) {
+    if (_tokens.remove(key) == null) return;
+    final id = _idOf(key);
+    final keys = _devices[id]!..remove(key);
+    if (keys.isEmpty) {
+      _devices.remove(id);
+      _last.remove(id);
+    }
+  }
+
   /// The key a device's token is kept under, and the install such a key belongs to.
   static String _key(String id, String device) => '$id|$device';
   static String _idOf(String key) => key.contains('|') ? key.substring(0, key.indexOf('|')) : key;
@@ -56,7 +74,7 @@ class Pushes {
       for (final e in j.entries) {
         final v = e.value as Map;
         final key = '${e.key}';
-        _tokens[key.contains('|') ? key : _key(key, '')] = (token: '${v['t']}', sandbox: v['s'] == true, day: '${v['d']}');
+        _put(key.contains('|') ? key : _key(key, ''), (token: '${v['t']}', sandbox: v['s'] == true, day: '${v['d']}'));
       }
     } catch (_) {}
   }
@@ -80,7 +98,11 @@ class Pushes {
   DateTime? _saved;
   bool _dirty = false;
 
-  void flush() {
+  bool degraded = false;
+  bool _closing = false;
+
+  void flush({bool closing = false}) {
+    if (closing) _closing = true;
     final f = _file;
     _saver?.cancel();
     _saver = null;
@@ -91,7 +113,10 @@ class Pushes {
       f.parent.createSync(recursive: true);
       final temp = ownerOnly(File('${f.path}.new'))..writeAsStringSync(jsonEncode({for (final e in _tokens.entries) e.key: {'t': e.value.token, 's': e.value.sandbox, 'd': e.value.day}}));
       temp.renameSync(f.path);
+      degraded = false;
     } catch (e) {
+      degraded = _dirty = true;
+      if (!_closing) _saver ??= Timer(const Duration(seconds: 5), flush);
       stderr.writeln('relay: pushes.json could not be written (${'$e'.split('\n').first})');
     }
   }
@@ -109,19 +134,21 @@ class Pushes {
     final key = _key(id, device);
     if (what is Map && what['apns'] is String && RegExp(r'^[0-9a-fA-F]{32,200}$').hasMatch(what['apns'] as String)) {
       final token = (what['apns'] as String).toLowerCase();
-      _tokens.removeWhere((k, v) => k != key && _idOf(k) == id && v.token == token);
+      for (final k in _devices[id]?.toList() ?? const <String>[]) {
+        if (k != key && _tokens[k]!.token == token) _forget(k);
+      }
       if (!_tokens.containsKey(key)) {
-        final mine = [for (final e in _tokens.entries) if (_idOf(e.key) == id) e];
+        final mine = _devices[id]?.toList() ?? const <String>[];
         if (mine.length >= devicesMost) {
-          mine.sort((a, b) => a.value.day.compareTo(b.value.day));
-          _tokens.remove(mine.first.key);
+          mine.sort((a, b) => _tokens[a]!.day.compareTo(_tokens[b]!.day));
+          _forget(mine.first);
         } else if (_tokens.length >= tokensMost) {
           return;
         }
       }
-      _tokens[key] = (token: token, sandbox: what['sandbox'] == true, day: _now().toIso8601String().substring(0, 10));
+      _put(key, (token: token, sandbox: what['sandbox'] == true, day: _now().toIso8601String().substring(0, 10)));
     } else {
-      _tokens.remove(key);
+      _forget(key);
     }
     _save();
   }
@@ -129,34 +156,61 @@ class Pushes {
   /// Something was held for [id], who is not connected: each of their devices that gave a token is asked to wake, if
   /// it can be.
   void held(String id) {
-    final mine = [for (final e in _tokens.entries) if (_idOf(e.key) == id) e];
-    if (mine.isEmpty) return;
     final now = _now();
     final last = _last[id];
-    if (last != null && now.difference(last) < quiet) return;
+    if (last != null && !now.isBefore(last) && now.difference(last) < quiet) return;
+    final mine = _devices[id]?.toList() ?? const <String>[];
+    if (mine.isEmpty) return;
+    _last.remove(id);
     _last[id] = now;
     // (Only those of the last [quiet] matter: the rest are let go once there are many.)
-    if (_last.length > 50000) _last.removeWhere((_, at) => now.difference(at) >= quiet);
-    for (final e in mine) {
-      unawaited(_deliver(e.key, e.value.token, e.value.sandbox));
+    while (_last.length > 50000 && now.difference(_last.values.first) >= quiet) {
+      _last.remove(_last.keys.first);
+    }
+    if (send == null && !config.ready) return;
+    for (final key in mine) {
+      if (_queue.length >= 1024) {
+        dropped++;
+        continue;
+      }
+      _queue.add(key);
+    }
+    _pump();
+  }
+
+  final _queue = <String>{};
+  int _active = 0;
+  int dropped = 0;
+  int failed = 0;
+
+  void _pump() {
+    while (!_closing && _active < 8 && _queue.isNotEmpty) {
+      final key = _queue.first;
+      _queue.remove(key);
+      final value = _tokens[key];
+      if (value == null) continue;
+      _active++;
+      unawaited(_deliver(key, value.token, value.sandbox).whenComplete(() {
+        _active--;
+        _pump();
+      }));
     }
   }
 
-  /// One wake to the token kept under [key] (`install|device`).
   Future<void> _deliver(String key, String token, bool sandbox) async {
-    final s = send;
-    bool ok;
-    if (s != null) {
-      ok = await s(token, sandbox);
-    } else if (config.ready) {
-      ok = await (_apns ??= Apns(config)).send(token, sandbox: sandbox);
-    } else {
-      return;
-    }
-    // A token Apple no longer knows (the app was deleted) is forgotten; [Apns.send] says so by false with gone.
-    if (!ok && _apns?.lastGone == true) {
-      _tokens.remove(key);
-      _save();
+    try {
+      final s = send;
+      final result = s == null
+          ? await (_apns ??= Apns(config)).send(token, sandbox: sandbox)
+          : (ok: await s(token, sandbox), gone: false);
+      if (!result.ok) failed++;
+      final current = _tokens[key];
+      if (!_closing && result.gone && current?.token == token && current?.sandbox == sandbox) {
+        _forget(key);
+        _save();
+      }
+    } catch (_) {
+      failed++;
     }
   }
 }
@@ -191,9 +245,6 @@ class Apns {
   final ApnsConfig config;
   String? _jwt;
   DateTime? _made;
-
-  /// Whether the last [send] was told the token is no longer one Apple knows (410, BadDeviceToken, Unregistered).
-  bool lastGone = false;
 
   /// The private key's 32 bytes, from the PKCS#8 the .p8 holds: the OCTET STRING after the version inside the
   /// ECPrivateKey (04 20 then the key).
@@ -257,17 +308,17 @@ class Apns {
   }
 
   /// Asks Apple to show [payload] on the device with [token]; true where Apple took it (200). curl prints the status
-  /// on stdout and Apple's answer on stderr, which is read for why a token was refused ([lastGone]).
-  Future<bool> send(String token, {bool sandbox = false}) async {
+  /// on stdout and Apple's answer on stderr, which is read for why a token was refused (per attempt).
+  Future<({bool ok, bool gone})> send(String token, {bool sandbox = false}) async {
     final host = sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     try {
       final (args, input) = curlFor('https://$host/3/device/$token', jwt: _jwtNow(), topic: config.topic);
       final (out, err) = await curl(args, input);
       final status = out.trim();
-      lastGone = status == '410' || err.contains('BadDeviceToken') || err.contains('Unregistered');
-      return status == '200';
+      final gone = status == '410' || err.contains('BadDeviceToken') || err.contains('Unregistered');
+      return (ok: status == '200', gone: gone);
     } catch (_) {
-      return false;
+      return (ok: false, gone: false);
     }
   }
 }

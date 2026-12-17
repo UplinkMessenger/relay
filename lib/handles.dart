@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'kept_whole.dart';
+import 'kept_log.dart' show KeptLog;
 import 'moves.dart';
 import 'names_chain.dart';
 import 'sha256.dart';
@@ -988,30 +989,159 @@ class Handles {
   /// The bytes of every `keep` and `curl-keep` blob held.
   int get keptBytes => _keptBytes;
 
-  /// Whether [id], at [place], may keep [grows] more bytes; counted against the place where so. Where all that may be
-  /// kept is, room is made first from what identities with no username and no connection keep, the first kept first:
-  /// a made-up identity's is let go before a person's is refused.
+  /// Never make room for a new write by deleting a different account.
   bool _mayKeep(String id, String place, int grows) {
     if (grows <= 0) return true;
+    if (_keptBytes + grows > maxKeptAll) return false;
     final now = _now().millisecondsSinceEpoch;
-    final list = _placed(place) ? (_keptBy[place] ??= []) : null;
-    if (list != null) {
+    if (_placed(place)) {
+      final list = _keptBy[place] ??= [];
       list.removeWhere((p) => now - p.at > Duration.millisecondsPerDay);
       if (list.fold<int>(0, (n, p) => n + p.bytes) + grows > keptADayAPlace) return false;
+      list.add((at: now, bytes: grows));
     }
-    if (_keptBytes + grows > maxKeptAll) {
-      for (final store in [_kept, _curl]) {
-        for (final other in store.keys.toList()) {
-          if (_keptBytes + grows <= maxKeptAll) break;
-          if (other == id || _nameOf.containsKey(other) || _here.containsKey(other)) continue;
-          _keptBytes -= store.remove(other)!.length;
-        }
-      }
-      if (_keptBytes + grows > maxKeptAll) return false;
-    }
-    list?.add((at: now, bytes: grows));
     return true;
   }
+
+  // A sealed value per domain. Legacy slots can be read by older clients.
+  // New slots are never serialized into a record an older writer replaces.
+  late final KeptLog? _journal = dataDir == null ? null : KeptLog(File('${dataDir!.path}/sync.log'), compactPast: 256);
+  final _slots = List.generate(4, (_) => <String, String>{});
+  final _changedSlots = <String, String>{};
+  final _versions = <String, String>{};
+  // Stored with the journal rather than the address of the edge. A replacement
+  // database at the same URL must not accept a cached base from its predecessor.
+  String _epoch() {
+    return _changedSlots.putIfAbsent('@', () {
+      final value = hexOf([for (var i = 0; i < 16; i++) _random.nextInt(256)]);
+      _journal?.set('@', value);
+      return value;
+    });
+  }
+
+  int conflicts = 0, quotaRefusals = 0, commits = 0;
+  int get pendingSync => _journal?.pendingCount ?? 0;
+  // Older clients echo no revision. Remember what each live connection read.
+  final _readBases = <void Function(Map<String, Object?>), Map<int, String>>{};
+  final _syncWatch = <String, Set<void Function(Map<String, Object?>)>>{};
+  bool _readFailed = false;
+  bool get syncDegraded => (_whole?.degraded ?? false) || _readFailed || (_journal?.degraded ?? false);
+  Map<String, String> _domain(int index) => index == 0 ? _kept : index == 1 ? _curl : _slots[index - 2];
+
+  void _restoreChanges() {
+    final journal = _journal;
+    if (journal == null) return;
+    final rows = journal.load(strict: true);
+    if (journal.needsSnapshot) _readFailed = true;
+    for (final e in rows.entries) {
+      if (e.key == '@' && e.value is String && (e.value as String).length == 32) {
+        _changedSlots['@'] = e.value as String;
+        continue;
+      }
+      final i = e.key.length < 2 ? null : int.tryParse(e.key.substring(0, 1));
+      if (i == null || i > 5 || e.value is! String) {
+        _readFailed = true;
+        continue;
+      }
+      final value = e.value as String;
+      final target = _domain(i);
+      final id = e.key.substring(1);
+      _changedSlots[e.key] = value;
+      if (value.isEmpty) {
+        target.remove(id);
+      } else {
+        target[id] = value;
+      }
+    }
+  }
+
+  Future<bool> _commit() async {
+    final log = _journal;
+    if (log == null) return true;
+    if (_readFailed) return false;
+    if (!log.dirty && !log.degraded) return true;
+    return log.flush(standing: _changedSlots.length, all: () => _changedSlots, respectBackoff: true);
+  }
+
+  Future<void> finishSync() async {
+    await _whole?.settled();
+    if (!_readFailed) await _journal?.close(standing: _changedSlots.length, all: () => _changedSlots);
+  }
+
+  String _revision(String key, String? blob) =>
+      blob == null ? '0' : _versions[key] ??= hexOf(sha256(utf8.encode(blob)));
+
+  Future<void> _sync(String id, Map req, String place, void Function(Map<String, Object?>) send) async {
+    final dir = req['dir'];
+    final slot = req['slot'];
+    final index = switch (dir) {
+      'keep' || 'kept' => 0,
+      'curl-keep' || 'curl-kept' => 1,
+      _ => slot is int && slot >= 0 && slot < _slots.length ? slot + 2 : -1,
+    };
+    final versioned = req['v'] == 2 || index >= 2;
+    void tell(Map<String, Object?> response) => send({...response, if (req['rid'] is int) 'rid': req['rid']});
+    void error(String message, [String? code]) {
+      if (code == 'conflict') conflicts++;
+      if (code == 'quota') quotaRefusals++;
+      tell({'dir': 'err', 'about': dir, 'err': message, 'code': ?code, if (code == 'storage') 'retry': true});
+    }
+    if (index < 0) return error('Unsupported sync slot.');
+    if (_readFailed) return error('Sync storage needs recovery.', 'storage');
+    final epoch = versioned ? _epoch() : null;
+    if (req['epoch'] != null && req['epoch'] != epoch) return error('The sync store changed.', 'store');
+    final key = '$index$id';
+    final store = _domain(index);
+    final write = dir == 'keep' || dir == 'curl-keep' || dir == 'sync-write';
+    if (!write) {
+      if (!await _commit()) return error('Sync storage is unavailable.', 'storage');
+      final value = store[id];
+      final rev = versioned ? _revision(key, value) : null;
+      if (!versioned) _readBases[send]?[index] = _revision(key, value);
+      final same = rev != null && req['known'] == rev;
+      return tell({'dir': dir, 'rev': ?rev, 'epoch': ?epoch, if (versioned) 'durable': _journal != null, if (same) 'unchanged': true else 'blob': value});
+    }
+    final blob = req['blob'];
+    if (blob is! String || blob.length > (index == 0 ? maxKept : maxCurl)) return error('That is more than can be kept.');
+    final previous = store[id];
+    if ((previous ?? '') != blob) {
+      final base = versioned || req.containsKey('base') ? req['base'] : _readBases[send]?[index];
+      if ((versioned || base != null) && base != _revision(key, previous)) {
+        return error('This record changed. Read it again.', 'conflict');
+      }
+      final grows = blob.length - (previous?.length ?? 0);
+      if (!_mayKeep(id, place, grows)) return error('That is more than can be kept just now. Try again tomorrow.', 'quota');
+      _keptBytes += grows;
+      if (blob.isEmpty) {
+        store.remove(id);
+        _versions.remove(key);
+      } else {
+        store[id] = blob;
+        _versions.remove(key);
+      }
+      if (_journal != null) {
+        if (index >= 2 && blob.isEmpty) {
+          _changedSlots.remove(key);
+          _journal.remove(key);
+        } else {
+          _changedSlots[key] = blob;
+          _journal.set(key, blob);
+        }
+      }
+    }
+    final rev = versioned ? _revision(key, store[id]) : null;
+    if (!await _commit()) return error('Sync storage is unavailable.', 'storage');
+    if ((store[id] ?? '') != blob) return error('This record changed. Read it again.', 'conflict');
+    _readBases[send]?[index] = _revision(key, store[id]);
+    commits++;
+    tell({'dir': dir, 'ok': true, 'epoch': ?epoch, 'rev': ?rev, if (versioned) 'durable': _journal != null});
+    if ((previous ?? '') != blob) {
+      for (final notify in [...?_syncWatch[id]]) {
+        if (notify != send) notify({'dir': 'sync-changed', 'index': index});
+      }
+    }
+  }
+
   final Map<String, List<DateTime>> _tried = {};
   Timer? _saver;
 
@@ -1243,8 +1373,8 @@ class Handles {
         }
       }
     } catch (e) {
-      // A file that cannot be read is started again from nothing rather than stopping the relay. What was there is
-      // set aside first, not written over at the next save: it held every username, soul and verified number (audit
+      _readFailed = true;
+      // Preserve unreadable state for restoration. It held every username, soul and verified number (audit
       // of 2026-12-11, L22).
       try {
         final aside = '${file!.path}.unreadable-${_now().millisecondsSinceEpoch}';
@@ -1253,7 +1383,8 @@ class Handles {
       } catch (_) {}
     }
     if (_secret.length != 64) _secret = hexOf([for (var i = 0; i < 32; i++) _random.nextInt(256)]);
-    _keptBytes = _kept.values.fold(0, (n, b) => n + b.length) + _curl.values.fold(0, (n, b) => n + b.length);
+    _restoreChanges();
+    _keptBytes = [_kept, _curl, ..._slots].expand((m) => m.values).fold(0, (n, b) => n + b.length);
     if (dataDir != null) {
       _copiesLooked = _now();
       PhoneKey.forgetOldCopies(dataDir!, _now());
@@ -1377,7 +1508,7 @@ class Handles {
   void save() {
     _saver?.cancel();
     _saver = null;
-    _whole?.now(_all());
+    if (!_readFailed) _whole?.now(_all());
   }
 
   /// Something kept has changed: written within two seconds, once for a run of changes, with the words made and the
@@ -1385,7 +1516,7 @@ class Handles {
   /// the relay's one thread at every change).
   void _changed() => _saver ??= Timer(const Duration(seconds: 2), () {
         _saver = null;
-        _whole?.soon(_all);
+        if (!_readFailed) _whole?.soon(_all);
       });
 
   /// Someone's Stardust changed: where the buckets are on, written now, since stardust.json is written at once and a
@@ -1419,6 +1550,7 @@ class Handles {
   /// The hub says [id] has connected: [tell] is how to say something to it, [key] the public key it proved. With
   /// several devices under one name, the one that came last is the one told what is not an answer.
   void came(String id, void Function(Map<String, Object?>) tell, {List<int>? key}) {
+    _readBases[tell] = {};
     _here[id] = tell;
     _conns[id] = (_conns[id] ?? 0) + 1;
     if (key != null) _keys[id] = base64Encode(key);
@@ -1433,6 +1565,9 @@ class Handles {
       conns.remove(tell);
       if (conns.isEmpty) _adminConns.remove(id);
     }
+    _readBases.remove(tell);
+    _syncWatch[id]?.remove(tell);
+    if (_syncWatch[id]?.isEmpty ?? false) _syncWatch.remove(id);
     if (identical(_here[id], tell)) _here.remove(id);
     final left = (_conns[id] ?? 1) - 1;
     if (left > 0) {
@@ -1499,10 +1634,12 @@ class Handles {
     try {
       switch (said['dir']) {
         case 'hello':
+          if (said['sync'] == 2) (_syncWatch[id] ??= {}).add(tell);
           // Said as the app connects: how each network is linked here, what this install has, and anything that
           // happened for it while it was away (a sign-in finished, someone it watches for joined).
           tell({
             'dir': 'hello',
+            if (said['sync'] == 2) 'sync': 2,
             'ways': ways,
             'listed': _listed.contains(id),
             'links': [for (final e in (_links[id] ?? const {}).entries) {'p': e.key, 'k': e.value['k'], 'at': e.value['at']}],
@@ -1531,37 +1668,12 @@ class Handles {
             _changed();
           }
         case 'keep':
-          // The install's own sealed blob ([_kept]), replaced whole; an empty one forgets it. 'kept' hands it back.
-          final blob = said['blob'];
-          if (blob is! String || blob.length > maxKept) return err('That is more than can be kept.');
-          if (!_mayKeep(id, place, blob.length - (_kept[id]?.length ?? 0))) return err('That is more than can be kept just now. Try again tomorrow.');
-          _keptBytes += blob.length - (_kept[id]?.length ?? 0);
-          if (blob.isEmpty) {
-            _kept.remove(id);
-          } else {
-            _kept[id] = blob;
-          }
-          _changed();
-          tell({'dir': 'keep', 'ok': true});
         case 'kept':
-          tell({'dir': 'kept', 'blob': _kept[id]});
         case 'curl-keep':
-          // Keeps the account's sealed sign-in cookies in its one slot, in place of what was there; an empty one
-          // clears it.
-          final blob = said['blob'];
-          if (blob is! String || blob.length > maxCurl) return err('That is more than can be kept.');
-          if (!_mayKeep(id, place, blob.length - (_curl[id]?.length ?? 0))) return err('That is more than can be kept just now. Try again tomorrow.');
-          _keptBytes += blob.length - (_curl[id]?.length ?? 0);
-          if (blob.isEmpty) {
-            _curl.remove(id);
-          } else {
-            _curl[id] = blob;
-          }
-          _changed();
-          tell({'dir': 'curl-keep', 'ok': true});
         case 'curl-kept':
-          // What is kept in that slot, as it was given; null for nothing.
-          tell({'dir': 'curl-kept', 'blob': _curl[id]});
+        case 'sync-read':
+        case 'sync-write':
+          await _sync(id, said, place, tell);
         case 'name':
           // Whether this install has a username here: its hash, and its letters where this server has them (said with a
           // hello or a claim, for the admin's page), so an app that moved here from another relay, or whose account

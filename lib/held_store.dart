@@ -51,7 +51,7 @@ class HeldStore {
   static const _maxRecord = maxPacket + 512;
   static const _magic = 'GHHELD01';
 
-  static const _add = 1, _keep = 2, _drop = 3;
+  static const _add = 1, _keep = 2, _drop = 3, _copy = 4;
 
   /// What stands, by number: the segment its record is written in, where in it, and how long, as one number ([_at]:
   /// there may be half a million, and a number costs a third of what an object would). And how many stand in each
@@ -91,6 +91,15 @@ class HeldStore {
   /// When the hub that last stopped cleanly had started, where it said so as it stopped ([close]); null after a crash,
   /// or where the store is new. Read once, by [load].
   int? cleanSince;
+  bool _incomplete = false;
+  bool get degraded => _broken || _incomplete;
+
+  void incomplete() {
+    cleanSince = null;
+    _incomplete = true;
+  }
+
+  bool contains(int seq) => _live.containsKey(seq) || _unwritten.containsKey(seq);
 
   /// How many things stand, their bytes as written, and the bytes of every segment on disk: for a test, and for what
   /// the store says it uses.
@@ -150,11 +159,12 @@ class HeldStore {
       try {
         bytes = _segFile(seg).readAsBytesSync();
       } catch (_) {
+        incomplete();
         bytes = Uint8List(0);
       }
       _segBytes[seg] = bytes.length;
       _segLive[seg] = 0;
-      _replay(bytes, frames, (seq, item, off, size) {
+      final end = _replay(bytes, frames, (seq, item, off, size) {
         if (seq >= _next) _next = seq + 1;
         _forget(seq);
         items.remove(seq);
@@ -163,6 +173,7 @@ class HeldStore {
           if (wanted) items[seq] = item;
         }
       });
+      if (end != bytes.length || end == 0) incomplete();
     }
     _cur = (found.isEmpty ? 0 : found.last) + 1;
     _startSegment();
@@ -181,12 +192,14 @@ class HeldStore {
       try {
         bytes = _segFile(seg).readAsBytesSync();
       } catch (_) {
+        incomplete();
         continue;
       }
-      _replay(bytes, false, (seq, item, off, size) {
+      final end = _replay(bytes, false, (seq, item, off, size) {
         final at = _live[seq];
         if (item != null && at != null && _segOf(at) == seg && _offOf(at) == off) f(item);
       }, check: false);
+      if (end != bytes.length) incomplete();
     }
   }
 
@@ -230,11 +243,12 @@ class HeldStore {
       final from = 35 + devLen;
       return (seq: seq, item: StoredHeld.mail(seq, at, to, dev, frames ? Uint8List.fromList(p.sublist(from)) : _nothing, length: p.length - from, first: p.length > from ? p[from] : 0, from: frames ? 0 : StoredHeld.senderOf(p, from)));
     }
-    if (kind == _keep) {
-      if (p.length < 17 + 1 + 16 + 32) return null;
+    if (kind == _keep || kind == _copy) {
+      final start = kind == _copy ? 98 : 66;
+      if (p.length < start) return null;
       final room = '${p[17] == 1 ? 'ro:' : ''}${_hexOf(p, 18, 16)}';
       final hash = _hexOf(p, 34, 32);
-      return (seq: seq, item: StoredHeld.kept(seq, at, room, hash, frames ? Uint8List.fromList(p.sublist(66)) : _nothing, length: p.length - 66, first: p.length > 66 ? p[66] : 0));
+      return (seq: seq, item: StoredHeld.kept(seq, at, room, hash, frames ? Uint8List.fromList(p.sublist(start)) : _nothing, circle: kind == _copy ? _hexOf(p, 66, 32) : null, length: p.length - start, first: p.length > start ? p[start] : 0));
     }
     return null;
   }
@@ -272,12 +286,14 @@ class HeldStore {
       p.setRange(35, 35 + dev.length, dev);
       p.setRange(35 + dev.length, p.length, item.frame);
     } else {
-      p = Uint8List(66 + item.frame.length);
+      final start = item.circle == null ? 66 : 98;
+      p = Uint8List(start + item.frame.length);
+      if (item.circle != null) _putHex(p, 66, item.circle!);
       final room = item.room!;
       p[17] = room.startsWith('ro:') ? 1 : 0;
       _putHex(p, 18, room.startsWith('ro:') ? room.substring(3) : room);
       _putHex(p, 34, item.hash!);
-      p.setRange(66, p.length, item.frame);
+      p.setRange(start, p.length, item.frame);
     }
     p[0] = kind;
     final v = ByteData.sublistView(p)..setInt64(1, seq);
@@ -376,7 +392,8 @@ class HeldStore {
 
   /// Keeps a packet the room kept under [room] (32 hex digits, `ro:` in front for a read-only room's) with the hash of
   /// its token [hash] (64 hex digits) since [at].
-  int addKept(String room, String hash, DateTime at, Uint8List frame) => _add_(StoredHeld.kept(0, at, room, hash, frame), _keep);
+  int addKept(String room, String hash, DateTime at, Uint8List frame, {String? circle}) =>
+      _add_(StoredHeld.kept(0, at, room, hash, frame, circle: circle), circle == null ? _keep : _copy);
 
   int _add_(StoredHeld item, int kind) {
     if (!_writing || item.frame.length > maxPacket || _cur >= _segMost - 1) return 0;
@@ -447,6 +464,8 @@ class HeldStore {
       for (final p in _pending) {
         if (p.seg != _rafSeg) {
           out();
+          // Later confirmations can cover frames in this segment too.
+          _raf?.flushSync();
           _raf?.closeSync();
           // (A new segment is its owner's alone to read: audit of 2026-12-11, L23.)
           final seg = _segFile(p.seg);
@@ -463,6 +482,22 @@ class HeldStore {
       _unwritten.clear();
     } catch (e) {
       _fail('could not write: $e');
+    }
+  }
+
+  /// One disk barrier for a batch of confirmed room writes. Flush a rotated
+  /// segment before closing it too, so this covers the entire batch.
+  bool checkpoint() {
+    if (!_writing || degraded) return false;
+    flushNow();
+    if (degraded) return false;
+    try {
+      _raf?.flushSync();
+      _maybeCompact();
+      return !degraded;
+    } catch (e) {
+      _fail('checkpoint failed: $e');
+      return false;
     }
   }
 
@@ -544,9 +579,11 @@ class HeldStore {
     try {
       _raf?.flushSync();
       _raf?.closeSync();
-    } catch (_) {}
+    } catch (_) {
+      incomplete();
+    }
     _raf = null;
-    if (since != null && !_broken) {
+    if (since != null && !degraded) {
       try {
         final tmp = File('${_cleanFile.path}.tmp');
         ownerOnly(tmp).writeAsStringSync(jsonEncode({'since': since}), flush: true);
@@ -581,10 +618,11 @@ class HeldStore {
 class StoredHeld {
   StoredHeld.mail(this.seq, this.at, String this.to, this.byDevice, this.frame, {int? length, int? first, this.from = 0})
       : room = null,
+        circle = null,
         hash = null,
         length = length ?? frame.length,
         first = first ?? (frame.isEmpty ? 0 : frame[0]);
-  StoredHeld.kept(this.seq, this.at, String this.room, String this.hash, this.frame, {int? length, int? first})
+  StoredHeld.kept(this.seq, this.at, String this.room, String this.hash, this.frame, {this.circle, int? length, int? first})
       : to = null,
         from = 0,
         byDevice = null,
@@ -611,9 +649,9 @@ class StoredHeld {
 
   final int seq;
   final DateTime at;
-  final String? to, byDevice, room, hash;
+  final String? to, byDevice, room, hash, circle;
   final Uint8List frame;
   bool get isMail => to != null;
 
-  StoredHeld withSeq(int n) => isMail ? StoredHeld.mail(n, at, to!, byDevice, frame) : StoredHeld.kept(n, at, room!, hash!, frame);
+  StoredHeld withSeq(int n) => isMail ? StoredHeld.mail(n, at, to!, byDevice, frame) : StoredHeld.kept(n, at, room!, hash!, frame, circle: circle);
 }

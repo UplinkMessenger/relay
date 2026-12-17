@@ -174,7 +174,7 @@ class FramedCircleRelayLink implements CircleRelayLink {
 /// it ([_fits] finding the disk lent out); then each borrower is told in its `chunk-room` answer how much it owes
 /// (`over`), and is given no more until the official relays have moved that much of its chunks elsewhere.
 class CircleStore {
-  CircleStore({required this.dir, required this.disk, required this.circles, this.shares, this.public, this.otherUsed, this.keepCopy, this.holdCopy, this.diskOk});
+  CircleStore({required this.dir, required this.disk, required this.circles, this.shares, this.public, this.otherUsed, this.keepGranted, this.keepCopy, this.holdCopy, this.diskOk});
 
   final Directory dir;
 
@@ -195,6 +195,8 @@ class CircleStore {
 
   /// The relay's own hub keeping a room's frame, and holding a packet for someone (Hub.keepCopy, Hub.holdCopy); none
   /// where null, and those frames are answered `full`.
+  final _receipts = <String>{};
+  final bool Function(String grant, String key, String token, Uint8List frame, DateTime at)? keepGranted;
   final bool Function(String name, String token, Uint8List frame, DateTime at)? keepCopy;
   final bool Function(String to, Uint8List frame)? holdCopy;
 
@@ -428,11 +430,21 @@ class CircleStore {
         return out(r.status, {'left': r.left, if (r.status == ChunkStatus.ok) 'share': r.share, if (r.over > 0) 'over': r.over});
       case 'history-put':
         final name = frame['name'], token = frame['token'], at = frame['at'], bytes = bytesOf(frame['frame']);
-        if (keepCopy == null || !_hex64.hasMatch(room) || name is! String || !_roomKey.hasMatch(name) || token is! String || !_hex64.hasMatch(token) || at is! int || bytes == null) {
+        if ((keepCopy == null && keepGranted == null) || !_hex64.hasMatch(room) || name is! String || !_roomKey.hasMatch(name) || token is! String || !_hex64.hasMatch(token) || at is! int || bytes == null) {
           return out(ChunkStatus.full);
         }
-        if (!_fits(room, bytes.length)) return out(ChunkStatus.full);
-        return out(keepCopy!(name, token, bytes, DateTime.fromMillisecondsSinceEpoch(at, isUtc: true)) ? ChunkStatus.ok : ChunkStatus.full);
+        if (!keys.contains(room) || at.abs() > 8640000000000000) return out(ChunkStatus.full);
+        final receipt = '$room:$name:$token:$at:${hexOf(sha256(bytes))}';
+        if (_receipts.contains(receipt)) return out(ChunkStatus.ok);
+        final time = DateTime.fromMillisecondsSinceEpoch(at, isUtc: true);
+        if (diskOk?.call() == false) return out(ChunkStatus.full);
+        // Hosted history has its own disk budget, separate from the Files share.
+        final accepted = keepGranted?.call(room, name, token, bytes, time) ??
+            (_fits(room, bytes.length) && keepCopy!(name, token, bytes, time));
+        if (!accepted) return out(ChunkStatus.full);
+        if (_receipts.length >= 8192) _receipts.remove(_receipts.first);
+        _receipts.add(receipt);
+        return out(ChunkStatus.ok);
       case 'held-put':
         final to = frame['to'], bytes = bytesOf(frame['frame']);
         if (holdCopy == null || !_hex64.hasMatch(room) || to is! String || !_hex32.hasMatch(to) || bytes == null) return out(ChunkStatus.full);
@@ -453,12 +465,48 @@ class CircleStore {
 ///   [mostPeople] of them; a packet held for someone away from someone they share a circle with goes to that circle's
 ///   relays too.
 class CircleCopies {
-  CircleCopies(this.link, {DateTime Function()? now, this.mostPeople = 200000, this.mostRooms = 50000}) : _now = now ?? DateTime.now;
+  CircleCopies(this.link, {DateTime Function()? now, this.mostPeople = 200000, this.mostRooms = 50000, this.copyMail = false}) : _now = now ?? DateTime.now;
 
   final CircleRelayLink link;
   final DateTime Function() _now;
   final int mostPeople;
   final int mostRooms;
+  // Shared membership alone is not consent to copy private messages.
+  final bool copyMail;
+  int admitted = 0, failed = 0, retried = 0, _bytes = 0;
+  final _random = Random();
+
+  void _copy(String relay, String room, int bytes, Future<ChunkStatus> Function() send) {
+    if (_going.length >= 256 || _bytes + bytes > 8 << 20) {
+      failed++;
+      return;
+    }
+    _bytes += bytes;
+    _go(() async {
+      try {
+        for (var i = 0; i < 3; i++) {
+          if (i > 0) {
+            await Future<void>.delayed(Duration(milliseconds: (150 << i) + _random.nextInt(200)));
+            if (!link.relaysFor(room).any((r) => r.relay == relay)) break;
+            retried++;
+          }
+          try {
+            final answer = await send().timeout(const Duration(seconds: 8));
+            if (answer == ChunkStatus.ok) {
+              admitted++;
+              return;
+            }
+            if (answer == ChunkStatus.full) break;
+          } catch (_) {
+            // The federation link may be reconnecting.
+          }
+        }
+        failed++;
+      } finally {
+        _bytes -= bytes;
+      }
+    }());
+  }
 
   /// How long someone is remembered in a circle after they last joined its room: as long as a DM is held.
   static const holdFor = Duration(days: 30);
@@ -524,13 +572,13 @@ class CircleCopies {
     final room = _circleOf[key];
     if (room == null) return;
     for (final r in link.relaysFor(room)) {
-      _go(link.keep(r.relay, room, key, token, at.millisecondsSinceEpoch, frame).then((_) {}));
+      _copy(r.relay, room, frame.length, () => link.keep(r.relay, room, key, token, at.millisecondsSinceEpoch, frame));
     }
   }
 
   /// [frame] (`[1][from, 16 bytes][the packet]`) is held for [to], away: on the relays of a circle the two share too.
   void held(String to, Uint8List frame, DateTime at) {
-    if (frame.length < 17) return;
+    if (!copyMail || frame.length < 17) return;
     final from = hexOf(frame.sublist(1, 17));
     if (from == to) return;
     final shared = circlesOf(to).intersection(circlesOf(from));
@@ -539,7 +587,7 @@ class CircleCopies {
       final relays = link.relaysFor(room);
       if (relays.isEmpty) continue;
       for (final r in relays) {
-        _go(link.hold(r.relay, room, to, at.millisecondsSinceEpoch, frame).then((_) {}));
+        _copy(r.relay, room, frame.length, () => link.hold(r.relay, room, to, at.millisecondsSinceEpoch, frame));
       }
       return;
     }

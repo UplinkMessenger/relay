@@ -129,6 +129,33 @@ void main() {
     two.stop();
   });
 
+  test('a confirmed room batch is readable from disk before shutdown', () async {
+    final sender = Install(), hub = hubOn();
+    addTearDown(hub.stop);
+    final room = 'ab' * 16, token = 'cd' * 32;
+    await sender.signInTo(hub);
+    sender.say({'join': room, 'token': token, 'replay': 1});
+    await pumpEventQueue();
+    for (var i = 1; i <= 3; i++) {
+      sender.socket.add(Uint8List.fromList([Hub.toRoomConfirmed, ...unhex(room), 0, 0, 0, i, i]));
+    }
+    for (var i = 0; i < 100 && hub.roomCommits < 3; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await pumpEventQueue();
+    final replies = sender.said.where((m) => m['receipt'] != null);
+    expect(replies.map((m) => m['receipt']), [1, 2, 3]);
+    expect(replies.every((m) => m['kept'] == true && m['storage'] == 'disk'), isTrue);
+    expect(hub.roomPending, 0);
+    final snapshot = Directory('${tmp.path}/snapshot')..createSync();
+    for (final f in segmentsOf(tmp)) {
+      f.copySync('${snapshot.path}/${f.uri.pathSegments.last}');
+    }
+    final disk = HeldStore(snapshot);
+    expect(disk.load().map((item) => item.frame.last), [1, 2, 3]);
+    disk.close();
+  });
+
   test('what a room keeps is there after a restart, for whoever joins with its token', () async {
     final a = Install(), b = Install();
     final room = 'ab' * 16, token = 'cd' * 32;

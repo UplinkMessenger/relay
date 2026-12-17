@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -26,6 +27,12 @@ class KeptWhole {
   // The number of the newest write asked for, and the one under way, which the next waits behind.
   int _asked = 0;
   Future<void>? _busy;
+  Timer? _retry;
+  bool degraded = false;
+
+  Future<void> settled() async {
+    await _busy;
+  }
 
   /// Whether a write asked for with [soon] has not reached the file yet.
   bool get waiting => _waiting > 0;
@@ -38,6 +45,7 @@ class KeptWhole {
   /// (its strings are shared, not copied) and written from there; where it can't be sent, here. [done] is told once it is the file, and not where a
   /// newer write overtook it.
   Future<void> soon(Object? Function() all, {void Function()? done}) {
+    _retry?.cancel();
     final mine = ++_asked;
     final before = _busy;
     _waiting++;
@@ -55,8 +63,15 @@ class KeptWhole {
         // Looked at and renamed in one step of this thread, so [now] can't come between.
         if (mine != _asked) return;
         tmp.renameSync(file.path);
+        degraded = false;
         done?.call();
       } catch (e) {
+        if (mine == _asked) {
+          degraded = true;
+          _retry = Timer(const Duration(seconds: 5), () {
+            if (mine == _asked) unawaited(soon(all, done: done));
+          });
+        }
         stderr.writeln('${file.path} could not be written: $e');
       } finally {
         _waiting--;
@@ -104,11 +119,14 @@ class KeptWhole {
 
   /// Writes [all] before this returns; whether it did.
   bool now(Object? all) {
+    _retry?.cancel();
     _asked++;
     try {
       _ownerOnly(file, (tmp) => _write(all, tmp));
+      degraded = false;
       return true;
     } catch (e) {
+      degraded = true;
       stderr.writeln('${file.path} could not be written: $e');
       return false;
     }
