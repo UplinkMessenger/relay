@@ -14,6 +14,7 @@ import 'home_record.dart';
 import 'hop_link.dart';
 import 'hub.dart';
 import 'manage_link.dart';
+import 'kept_log.dart';
 import 'moves.dart';
 import 'p256.dart';
 import 'private_file.dart';
@@ -370,6 +371,7 @@ class Federation {
     if (!on) return;
     _loadKey();
     this.homes.load();
+    _restoreForwarding();
     if (config.grantsFile.isNotEmpty) _grantsFile = CircleGrantsFile(File(config.grantsFile))..reload(most: config.circleLimits.grantsEach);
   }
 
@@ -717,6 +719,8 @@ class Federation {
     _ticker = null;
     _saver?.cancel();
     _saver = null;
+    _forwardTimer?.cancel();
+    if (on && !_forwardCorrupt) _forwardLog?.flushNow(standing: _forwardRows.length, all: () => _forwardRows);
     if (on) homes.saveNow();
     _closeLinksOnStop();
   }
@@ -728,6 +732,8 @@ class Federation {
     _ticker = null;
     _saver?.cancel();
     _saver = null;
+    _forwardTimer?.cancel();
+    if (on && !_forwardCorrupt) await _forwardLog?.close(standing: _forwardRows.length, all: () => _forwardRows);
     if (on) await homes.close();
     _closeLinksOnStop();
   }
@@ -1975,6 +1981,99 @@ class Federation {
   int _queued = 0;
   int _queuedForOthers = 0;
 
+  // Sealed mail only. Coalesce add/remove on fast paths. A waiting receipt
+  // must survive process loss, so send it only after the journal barrier.
+  late final KeptLog? _forwardLog = dataDir == null || !on ? null :
+      KeptLog(File('${dataDir!.path}/forward.log'), compactPast: 1024);
+  final _forwardRows = <String, Object?>{};
+  final _waitingReceipts = <_Out>{};
+  Timer? _forwardTimer;
+  bool _forwardCorrupt = false;
+  int _nextForward = 0;
+  bool get forwardingDegraded => _forwardCorrupt || (_forwardLog?.degraded ?? false);
+  int get forwardingPending => _forwardRows.length;
+
+  void _restoreForwarding() {
+    final log = _forwardLog;
+    if (log == null) return;
+    final rows = log.load(strict: true);
+    if (log.needsSnapshot) {
+      _forwardCorrupt = true;
+      return;
+    }
+    final restored = <_Out>[];
+    try {
+      for (final e in rows.entries) {
+        final row = e.value as Map;
+        final number = int.parse(e.key);
+        _nextForward = max(_nextForward, number);
+        final at = DateTime.fromMillisecondsSinceEpoch(row['at'] as int);
+        if (_now().difference(at) >= queueFor) {
+          log.remove(e.key);
+          continue;
+        }
+        final key = row['peer'] as String;
+        final url = key.startsWith('u:') ? Uri.parse(key.substring(2)) : null;
+        final named = key.startsWith('r:') ? key.substring(2) : null;
+        final kind = row['kind'] as int;
+        final relay = row['relay'] as String?;
+        final packet = base64Decode(row['packet'] as String);
+        if (row['v'] != 1 || number < 1 || !_hex(row['to'], 32) || !_hex(row['from'], 32) ||
+            (kind != toRelay && kind != toRelayVia) || (kind == toRelayVia ? !_hex(relay, 32) : relay != null) ||
+            packet.isEmpty || packet.length > Hub.maxPacket + 32 ||
+            (url == null ? !_hex(named, 32) : guard.shape(url) != null || _isSelfUrl('$url'))) {
+          throw const FormatException('Invalid forwarding record');
+        }
+        final peer = url != null ? _peerAt('$url') : _peerNamed(named!);
+        if (peer == null) throw StateError('Peer capacity changed');
+        peer.everLinked = peer.everLinked || row['known'] == true;
+        final out = _Out(peer, kind, row['to'] as String, row['from'] as String, relay,
+            packet, at, (_, [err]) {}, forOthers: row['others'] == true)
+          ..answered = true
+          ..record = e.key;
+        if (_enqueue(peer, out, loading: true) != null) throw StateError('Queue capacity changed');
+        restored.add(out);
+        _forwardRows[e.key] = row;
+      }
+      if (log.dirty) _scheduleForward();
+    } catch (_) {
+      _forwardCorrupt = true;
+      for (final out in restored) { _dequeue(out); }
+      stderr.writeln('relay: forward.log needs recovery. New forwarding is paused.');
+    }
+  }
+
+  void _scheduleForward() {
+    if (_stopped || _forwardCorrupt || _forwardLog == null) return;
+    _forwardTimer ??= Timer(const Duration(milliseconds: 15), () {
+      _forwardTimer = null;
+      unawaited(_flushForwarding());
+    });
+  }
+
+  Future<void> _flushForwarding() async {
+    final log = _forwardLog!;
+    final batch = _waitingReceipts.toList();
+    _waitingReceipts.clear();
+    final ok = await log.flush(standing: _forwardRows.length, all: () => _forwardRows, respectBackoff: true);
+    for (final out in batch) {
+      if (_forwardRows.containsKey(out.record)) out.tell(null, ok ? null : 'busy');
+    }
+    if (!_stopped && log.dirty) {
+      _forwardTimer ??= Timer(log.degraded ? log.retryRemaining : const Duration(milliseconds: 15), () {
+        _forwardTimer = null;
+        unawaited(_flushForwarding());
+      });
+    }
+  }
+
+  void _waiting(_Out out) {
+    if (out.answered) return;
+    if (_forwardLog == null) return out.tell(null);
+    _waitingReceipts.add(out);
+    _scheduleForward();
+  }
+
   /// How much waits here for other relays, in bytes as counted (each packet with [perPacket]), and for how many.
   int get waiting => _queued;
   int waitingFor(String url) => _peers['u:$url']?.queue.length ?? 0;
@@ -2200,7 +2299,8 @@ class Federation {
 
   /// Puts [out] in its relay's queue where there is room; else why not (`full`, or `busy` where it is its sender who
   /// has a mailbox's worth waiting already).
-  String? _enqueue(_Peer peer, _Out out) {
+  String? _enqueue(_Peer peer, _Out out, {bool loading = false}) {
+    if (!loading && (forwardingDegraded || _stopped)) return 'busy';
     final size = out.size;
     if (peer.queue.length >= queuePackets || peer.bytes + size > queueBytes || _queued + size > 2 * queuedBytes) return 'full';
     // What other relays had this one keep is a quarter of the room at most, linked or not.
@@ -2212,6 +2312,15 @@ class Federation {
     if (toThem != null && (toThem.n >= waitingFrames || toThem.bytes + size > waitingBytes + waitingFrames * perPacket)) return 'full';
     final fromThem = _waitingFrom[out.from];
     if (fromThem != null && (fromThem.n >= waitingFrames || fromThem.bytes + size > waitingBytes + waitingFrames * perPacket)) return 'busy';
+    if (!loading && _forwardLog != null) {
+      final row = {'v': 1, 'to': out.to, 'from': out.from, 'peer': peer.key, 'kind': out.kind,
+        'relay': ?out.relay, 'at': out.at.millisecondsSinceEpoch, 'others': out.forOthers,
+        'known': peer.everLinked, 'packet': base64Encode(out.packet)};
+      final record = out.record = '${++_nextForward}';
+      _forwardRows[record] = row;
+      _forwardLog.set(record, row);
+      _scheduleForward();
+    }
     peer.queue.add(out);
     peer.bytes += size;
     (peer.byRecipient[out.to] ??= _Share()).add(size);
@@ -2226,6 +2335,12 @@ class Federation {
   void _dequeue(_Out out) {
     final peer = out.peer;
     if (!peer.queue.remove(out)) return;
+    _waitingReceipts.remove(out);
+    if (!_forwardCorrupt && out.record != null) {
+      _forwardRows.remove(out.record);
+      _forwardLog!.remove(out.record!);
+      _scheduleForward();
+    }
     final size = out.size;
     peer.bytes -= size;
     if (peer.byRecipient[out.to]?.take(size) ?? false) peer.byRecipient.remove(out.to);
@@ -2258,7 +2373,7 @@ class Federation {
       // or two, and then they are told it can't be reached.)
       if (peer.url == null || (peer.everLinked && peer.failures > 0 && !peer.dialling)) {
         for (final out in peer.queue) {
-          out.tell(null);
+          _waiting(out);
         }
       }
       return;
@@ -2575,7 +2690,7 @@ class Federation {
         out.tell(null, 'far');
       } else if (peer.everLinked) {
         // Unreachable: it waits here, and its sender is told it is kept.
-        out.tell(null);
+        _waiting(out);
       }
     }
   }
@@ -3356,7 +3471,7 @@ class Federation {
           _dequeue(out);
           out.tell(false);
         } else if (!out.answered && peer.everLinked && now.difference(out.at) >= answerWithin) {
-          out.tell(null);
+          _waiting(out);
         }
       }
       for (final ask in peer.asks.toList()) {
@@ -3674,6 +3789,7 @@ class _Peer {
 
 /// A packet on its way to another relay.
 class _Out {
+  String? record;
   _Out(this.peer, this.kind, this.to, this.from, this.relay, this.packet, this.at, this.answer, {this.forOthers = false});
   final _Peer peer;
 

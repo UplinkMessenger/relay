@@ -657,7 +657,7 @@ class Hub {
 
   bool get sharedReady => !(federation?.requiresRoomHome ?? false) || federation!.roomsAway;
   String get storageMode => _store == null ? 'memory' : persistenceDegraded ? 'degraded' : 'disk';
-  bool get persistenceDegraded => (accounts?.degraded ?? false) || (pushes?.degraded ?? false) || (handles?.syncDegraded ?? false) || (_store?.degraded ?? false) || _volatileAdmission || (_v2Log?.degraded ?? false) || (_passLog?.degraded ?? false) || (federation?.homes.degraded ?? false);
+  bool get persistenceDegraded => (federation?.forwardingDegraded ?? false) || (accounts?.degraded ?? false) || (pushes?.degraded ?? false) || (handles?.syncDegraded ?? false) || (_store?.degraded ?? false) || _volatileAdmission || (_v2Log?.degraded ?? false) || (_passLog?.degraded ?? false) || (federation?.homes.degraded ?? false);
   bool get v2Degraded => _v2Log?.degraded ?? false;
   bool get passDegraded => _passLog?.degraded ?? false;
 

@@ -61,6 +61,45 @@ void main() {
     three.stop();
   });
 
+  test('waiting for a peer survives restart and drains on reconnect', () async {
+    final net = FakeNet(clock);
+    TestRelay open() => TestRelay(net, 'a.test', seed: 1, dataDir: tmp, hubData: tmp);
+    final a = open(), b = TestRelay(net, 'b.test', seed: 2);
+    a.hub.start();
+    final alice = Install(), bob = Install();
+    await alice.signIn(a);
+    await bob.signIn(b);
+    await alice.giveHome(a);
+    alice.say({'dir': 'home', 'rec': await bob.giveHome(b)});
+    await net.settle();
+    alice.send(bob.id, [0]);
+    await net.settle();
+    net.down.add(b.url);
+    net.cut(b.url);
+    await net.settle();
+    final n = alice.send(bob.id, [8]);
+    await net.settle();
+    for (var i = 0; i < 100 && alice.answerTo(n) == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(alice.answerTo(n)?['waiting'], true);
+    expect(File('${tmp.path}/forward.log').readAsStringSync(), contains('packet'));
+    expect(a.fed.forwardingPending, 1);
+    await a.hub.stopAsync();
+    final next = open();
+    expect(next.fed.forwardingPending, 1);
+    net.down.remove(b.url);
+    next.hub.start();
+    await net.pass(const Duration(seconds: 5));
+    await net.settle();
+    expect(bob.frames.last, handed(alice.id, [8]));
+    expect(next.fed.forwardingPending, 0);
+    await next.hub.stopAsync();
+    final last = open();
+    expect(last.fed.forwardingPending, 0);
+    await last.hub.stopAsync();
+  });
+
   test('a stop with packets waiting for another relay, which live in memory alone, says the start is now', () async {
     final net = FakeNet(clock);
     final a = TestRelay(net, 'a.test', seed: 1, hubData: tmp), b = TestRelay(net, 'b.test', seed: 2);
