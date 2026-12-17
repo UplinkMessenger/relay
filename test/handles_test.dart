@@ -224,7 +224,7 @@ void main() {
 
   // Matt, 2026-12-11: "building in an Automod ... to prevent hate speech, racism, bad usernames".
   test('usernames: one with a slur or hate in it, however hidden, is not given; one that only looks like one is', () async {
-    for (final name in ['n1gg3r', 'nigger_king', 'Kill.All.Jews', 'f4gg0t99', 'r3tard']) {
+    for (final name in ['n1gg3r', 'nigger_king', 'Kill.All.Jews', 'f4gg0t99', 'f8ggot', 'r3tard']) {
       expect(Handles.fitName(name), isFalse, reason: name);
       await h.said(alice, {'dir': 'claim', 'name': name});
       expect(last(alice, 'claim'), allOf(containsPair('ok', false), containsPair('err', 'unfit')), reason: name);

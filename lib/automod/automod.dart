@@ -401,6 +401,13 @@ class _Word {
   _Word(this.forms);
   final List<_Form> forms;
 
+  late final _Form? withDigits = () {
+    for (final f in forms) {
+      if (f.s.contains(_digit)) return f;
+    }
+    return null;
+  }();
+
   /// Within one of the lexicon's allowed phrases ("maine coon"): looked for in no term.
   bool cleared = false;
 
@@ -442,6 +449,65 @@ String _latin(Iterable<int> s, bool leet2) {
   final out = StringBuffer();
   for (final c in s) {
     _latinChar(out, c, leet2);
+  }
+  return out.toString();
+}
+
+String _respell(String s) {
+  for (final (from, to) in _lex.respell) {
+    s = s.replaceAll(from, to);
+  }
+  return s;
+}
+
+final _digit = RegExp('[0-9]');
+final _maskable = [
+  for (final x in _holding)
+    if (x.c == 'slur' && x.s == 4 && x.term.cps.length >= 6) x.term.runs,
+];
+
+/// Only restore digits in long, unambiguous slurs, with the first letter and at least three letters shown.
+/// Keep the surrounding text so the usual allow list, substring and whole-word rules still apply.
+String _restoreVowels(String token) {
+  if (token.length < 6 || !token.contains(_digit)) return '';
+  final tr = _runs(_respell(token));
+  List<int>? letters;
+  final matched = <int>[];
+  for (final mr in _maskable) {
+    nextStart:
+    for (var i = 0; i + mr.length <= tr.length; i++) {
+      if (tr.chars[i] != mr.chars.first) continue;
+      matched.clear();
+      var shown = 0, masked = false;
+      for (var k = 0; k < mr.length; k++) {
+        final letter = mr.chars[k];
+        // A double letter may span two runs, as in "g9".
+        for (var need = mr.counts[k]; need > 0;) {
+          final j = i + matched.length;
+          if (j == tr.length) continue nextStart;
+          final c = tr.chars[j], count = tr.counts[j];
+          if (c == letter) {
+            shown += count < need ? count : need;
+          } else {
+            if (!_isDigit(c)) continue nextStart;
+            if (_lex.leet[c] != String.fromCharCode(letter)) {
+              if (!'aeiou'.codeUnits.contains(letter)) continue nextStart;
+              masked = true;
+            }
+          }
+          matched.add(letter);
+          need -= count;
+        }
+      }
+      if (!masked || shown < 3) continue;
+      letters ??= tr.chars.toList();
+      letters.setRange(i, i + matched.length, matched);
+    }
+  }
+  if (letters == null) return '';
+  final out = StringBuffer();
+  for (var i = 0; i < tr.length; i++) {
+    out.write(String.fromCharCode(letters[i]) * tr.counts[i]);
   }
   return out.toString();
 }
@@ -505,14 +571,12 @@ _Word? _word(String raw, int min) {
             digits.writeCharCode(_lower(c));
           }
         }
-        add(digits.toString(), 1);
+        final kept = digits.toString();
+        add(kept, 1);
+        add(_restoreVowels(kept), 3);
       }
       if (s.contains('*')) add(_latin(s.replaceAll('*', '').runes, false), 3);
-      var second = _latin(cps, true);
-      for (final (from, to) in _lex.respell) {
-        second = second.replaceAll(from, to);
-      }
-      add(second, 3);
+      add(_respell(_latin(cps, true)), 3);
       final loose = StringBuffer();
       for (final c in plain.runes) {
         final l = _lex.loose[c];
@@ -586,6 +650,8 @@ _Read _read(String text, [bool reversed = false]) {
       final forms = [_Form(a.toString(), 1)];
       final lowered = b.toString();
       if (lowered != forms[0].s) forms.add(_Form(lowered, 1));
+      final restored = _restoreVowels(lowered);
+      if (restored.isNotEmpty && restored != forms[0].s) forms.add(_Form(restored, 3));
       alt.add(_Word(forms));
       changed = true;
     } else {
@@ -681,8 +747,14 @@ _Read _read(String text, [bool reversed = false]) {
   final pairs = <_Word>[];
   for (final seq in changed ? [tokens, alt] : [tokens]) {
     for (var i = 0; i + 1 < seq.length; i++) {
-      if (seq[i].cleared || seq[i + 1].cleared) continue;
-      pairs.add(_Word([_Form(seq[i].forms[0].s + seq[i + 1].forms[0].s, 4)]));
+      final a = seq[i], b = seq[i + 1];
+      if (a.cleared || b.cleared) continue;
+      final forms = [_Form(a.forms[0].s + b.forms[0].s, 4)];
+      if (a.withDigits != null || b.withDigits != null) {
+        final restored = _restoreVowels((a.withDigits ?? a.forms[0]).s + (b.withDigits ?? b.forms[0]).s);
+        if (restored.isNotEmpty && restored != forms[0].s) forms.add(_Form(restored, 4));
+      }
+      pairs.add(_Word(forms));
     }
   }
   return _Read(tokens, changed ? alt : null, linked, pairs, links.length, mentions);
@@ -1227,7 +1299,9 @@ AutomodNameVerdict _nameChecked(_Read r, AutomodRules rules) {
   }
 
   addForm(_Form(kept.map((w) => w.forms[0].s).join(), 1));
-  addForm(_Form(kept.map((w) => firstWhere(w, (k, f) => f.min <= 1 && k > 0).s).join(), 1));
+  final alternate = kept.map((w) => firstWhere(w, (k, f) => f.min <= 1 && k > 0).s).join();
+  addForm(_Form(alternate, 1));
+  addForm(_Form(_restoreVowels(alternate), 3));
   addForm(_Form(kept.map((w) => firstWhere(w, (k, f) => f.min == 3).s).join(), 3));
   final firsts = {for (final f in forms) f.first};
   final starry = forms.any((f) => f.star);
