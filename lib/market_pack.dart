@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'market_form.dart';
+import 'market_spaces.dart';
+export 'market_spaces.dart' show spacesFormat;
 export 'market_form.dart' show formFormat;
 
 /// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart; Matt,
@@ -394,7 +396,13 @@ bool developerOk(String name) => packUsernamePattern.hasMatch(name) && !name.con
   for (final k in pack.keys) {
     if (!packFields.contains(k)) add('unknown_field', '$k', '"$k" isn\'t a field of ghost-plugin/1.');
   }
-  if (pack['format'] == formFormat && pack['rules'] is Map && (pack['rules'] as Map).containsKey('form')) {
+  if (pack['format'] == spacesFormat) {
+    try {
+      parseSpaces(pack);
+    } on FormatException catch (e) {
+      add('bad_spaces', 'rules.spaces', e.message);
+    }
+  } else if (pack['format'] == formFormat && pack['rules'] is Map && (pack['rules'] as Map).containsKey('form')) {
     try {
       PackForm.parse(pack);
     } on FormatException catch (e) {

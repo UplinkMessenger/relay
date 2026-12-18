@@ -68,6 +68,13 @@ String? bracketed(String src, int open) {
 List<String> stringsIn(String text) => [for (final m in RegExp(r"'([^'\\]*)'" '|' r'"([^"\\]*)"').allMatches(text)) m.group(1) ?? m.group(2)!];
 
 void main() {
+  test("spaces are data only", () {
+    expect(File('lib/market_spaces.dart').readAsStringSync(), File('../packages/uplink_plugin_kit/lib/spaces.dart').readAsStringSync());
+    final sample = pack(changes: {"format":spacesFormat,"permissions":[],"rules":{"spaces":["channels","pins"]}},drop:["settings","links"]);
+    expect(issues(sample),isEmpty);
+    sample["rules"]={"spaces":["channels","history"]};
+    expect(issues(sample),contains(("bad_spaces","rules.spaces")));
+  });
   test('form schema matches the author kit and excludes SMS rules', () {
     expect(File('lib/market_form.dart').readAsStringSync(),
         File('../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
