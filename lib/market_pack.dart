@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'market_form.dart';
+import 'market_core.dart';
+export 'market_core.dart' show coreFormat;
+import 'market_effects.dart';
 export 'market_form.dart' show formFormat;
 
 /// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart; Matt,
@@ -19,7 +22,10 @@ export 'market_form.dart' show formFormat;
 /// every submission before it can be approved, so a pack the relay takes and the app refuses is simply never approved.
 /// The relay refuses nothing for a reason the app would not.
 
-/// The `format` a pack must say: the one version of the format there is.
+/// SDK modules are validated by the reviewer and again by the installing
+/// client. The relay has no interpreter or per-module vocabulary.
+const sdkFormat = 'uplink-plugin/1';
+final _capability = RegExp(r'^[a-z][a-z0-9]*(?:[.][a-z][a-z0-9]*)*$');
 const String packFormat = 'ghost-plugin/1';
 
 /// The format's own sizes, the same numbers as the app's: a package's bytes and how deep its JSON may nest; the icon's
@@ -392,9 +398,32 @@ bool developerOk(String name) => packUsernamePattern.hasMatch(name) && !name.con
     return (issues: kept(), top: null);
   }
   for (final k in pack.keys) {
-    if (!packFields.contains(k)) add('unknown_field', '$k', '"$k" isn\'t a field of ghost-plugin/1.');
+    if (!packFields.contains(k)) add('unknown_field', '$k', '"$k" isn\'t a plugin envelope field.');
   }
-  if (pack['format'] == formFormat && pack['rules'] is Map && (pack['rules'] as Map).containsKey('form')) {
+  final portable = pack['format'] == sdkFormat;
+  final visual = pack['format'] == effectFormat;
+  EffectPlan? plan;
+  final native = pack['format'] == coreFormat;
+  if (!native && CoreFeature.named(pack['id']) != null) add('id_reserved', 'id', 'This ID requires a core feature declaration.');
+  if (native) {
+    try {
+      CoreFeature.parse(pack);
+    } on FormatException catch (e) {
+      add('bad_core', 'rules.core', e.message);
+    }
+  } else if (visual) {
+    try {
+      plan = EffectPlan.parse(pack);
+    } on FormatException catch (e) {
+      add('bad_effect', 'rules.effects', e.message);
+    }
+  } else if (portable) {
+    final rules = pack['rules'];
+    if (rules is Map && (rules.length != 1 || rules.keys.single is! String ||
+        (rules.keys.single as String).length > 40 || !_capability.hasMatch(rules.keys.single as String) || rules.values.single is! Map)) {
+      add('bad_module', 'rules', 'Provide one named module object.');
+    }
+  } else if (pack['format'] == formFormat && pack['rules'] is Map && (pack['rules'] as Map).containsKey('form')) {
     try {
       PackForm.parse(pack);
     } on FormatException catch (e) {
@@ -502,8 +531,12 @@ bool developerOk(String name) => packUsernamePattern.hasMatch(name) && !name.con
     add('bad_label', 'labels[$i]', 'labels[$i]: one of ${packLabels.join(', ')}.');
     return 'bad_label';
   });
-  // Seven words, each once, is the most there can be: more is too_many, as the app's check says.
-  final permissions = list('permissions', needed: true, most: packPermissions.length, bad: (i, v) {
+  final permissions = native ? ['core.$id'] : visual ? [if (plan != null) for (final p in plan.permissions) p.wire] : list('permissions', needed: true, most: portable ? 32 : packPermissions.length, bad: (i, v) {
+    if (portable) {
+      if (v is String && v.length <= 64 && _capability.hasMatch(v)) return '';
+      add('bad_permission', 'permissions[$i]', 'Use a lowercase capability name of at most 64 characters.');
+      return 'bad_permission';
+    }
     if (v is String && packPermissions.contains(v)) return '';
     add('bad_permission', 'permissions[$i]', 'permissions[$i]: one of ${packPermissions.join(', ')}.');
     return 'bad_permission';

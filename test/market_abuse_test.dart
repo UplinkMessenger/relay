@@ -114,8 +114,8 @@ void main() {
     // Nothing of who sent it, in the answer or on disk.
     expect(reports.every((r) => !r.containsKey('by') && !r.containsKey('from')), isTrue);
 
-    // The queue counts the open ones.
-    expect(((await call('GET', '/market/review', as: matt)).$2['counts'] as Map)['abuse'], 2);
+    // A sealed-report moderator cannot open plugin review without a Team Uplink wallet.
+    expect((await call('GET', '/market/review', as: matt)).$1, 403);
 
     final rid = j1['id'] as String;
     expect((await call('POST', '/market/abuse/$rid', as: maya, json: {'done': true})).$2['error'], 'not_admin');
@@ -124,7 +124,7 @@ void main() {
     expect((await call('POST', '/market/abuse/$rid', as: matt, json: {'done': true})).$1, 200);
     final after = ((await call('GET', '/market/abuse', as: matt)).$2['reports'] as List).cast<Map>();
     expect(after.firstWhere((r) => r['rid'] == rid)['done'], isTrue);
-    expect(((await call('GET', '/market/review', as: matt)).$2['counts'] as Map)['abuse'], 1);
+    expect(after.where((r) => r['done'] == false), hasLength(1));
 
     // Kept over a restart, with nothing of the sender in state.json.
     await relay.stop();

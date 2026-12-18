@@ -68,6 +68,39 @@ String? bracketed(String src, int open) {
 List<String> stringsIn(String text) => [for (final m in RegExp(r"'([^'\\]*)'" '|' r'"([^"\\]*)"').allMatches(text)) m.group(1) ?? m.group(2)!];
 
 void main() {
+  test('effect scopes must match operations before review', () {
+    final visual = pack(drop: ['settings'], changes: {
+      'format': 'ghost-plugin/3',
+      'permissions': [
+        {'permission': 'perm.composer.typing'},
+        {'permission': 'perm.renderer.write', 'scope': {'surfaces': ['window.content'], 'operations': ['shake']}},
+      ],
+      'rules': {'effects': [
+        {'on': 'composer.typed', 'surface': 'window.content', 'operation': 'shake', 'durationMs': 90, 'amplitudeX': 2, 'amplitudeY': 1},
+      ]},
+    });
+    expect(issues(visual), isEmpty);
+    expect(checkPackTop(visual).top!.permissions, ['perm.composer.typing', 'perm.renderer.write']);
+    (visual['permissions'] as List).removeLast();
+    expect(issues(visual), contains(('bad_effect', 'rules.effects')));
+  });
+  test('SDK envelopes carry future modules and capabilities without a relay release', () {
+    final future = pack(changes: {
+      'format': sdkFormat,
+      'permissions': ['ui.future', 'audio.peek'],
+      'rules': {'widget': {'payload': [1, true, 'opaque']}},
+    });
+    expect(issues(future), isEmpty);
+    expect(checkPackTop(future).top!.permissions, ['ui.future', 'audio.peek']);
+    for (final rules in [{}, {'a': {}, 'b': {}}, {'widget': []}, {'bad/key': {}}]) {
+      expect(issues({...future, 'rules': rules}), contains(('bad_module', 'rules')));
+    }
+    expect(issues({...future, 'permissions': ['ui.*']}), contains(('bad_permission', 'permissions[0]')));
+    expect(issues({...future, 'permissions': [for (var i = 0; i < 33; i++) 'ui.cap$i']}), contains(('too_many', 'permissions')));
+    expect(issues({...future, 'format': packFormat}), contains(('bad_permission', 'permissions[0]')));
+  });
+
+
   test('form schema matches the author kit and excludes SMS rules', () {
     expect(File('lib/market_form.dart').readAsStringSync(),
         File('../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());

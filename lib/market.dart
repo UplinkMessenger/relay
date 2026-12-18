@@ -8,7 +8,10 @@ import 'dart:typed_data';
 import 'files.dart';
 import 'files_roster.dart';
 import 'market_pack.dart';
+import 'market_effects.dart';
 import 'market_store.dart';
+import 'market_team.dart';
+import 'market_team_protocol.dart';
 import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
@@ -190,8 +193,8 @@ class MarketConfig {
 /// - **Who may do what.** Anyone reads the catalog, the withdrawals, an approved package and a listed plugin's
 ///   screenshots. Everything else is signed with the asker's hub key, as Files' writes are ([signedWords], with the
 ///   body's hash and length said up front); a developer submits only under a username their key holds, a week after
-///   claiming it. Review is whoever signed in to the admin page over the hub lately ([adminSignedIn]), so no password
-///   travels over HTTP; approving, listing, withdrawing and blocking ask for a sign-in within the last 30 minutes.
+///   claiming it. Team Uplink checks the wallet delegation and current on-chain membership for each review request.
+///   The separate hub admin session still controls sealed abuse reports.
 /// - **The relay is never trusted with a plugin.** An approval is the reviewer's own signature over the plugin's id,
 ///   version and package's SHA-256 ([approvalWords]), which every app checks with the review keys it ships with, at
 ///   install and every load: a relay that is wrong or broken into can withhold plugins, never make one reviewed. The
@@ -200,8 +203,9 @@ class MarketConfig {
 ///   body is read; signature checks are budgeted per address and in all; few large bodies are read at once; the catalog
 ///   and the withdrawals are answered from memory. Submissions are taken one at a time.
 class Market {
-  Market({required this.dir, this.config = const MarketConfig(), required this.ownsName, required this.whoOf, required this.adminSignedIn, required this.claimedOn, this.usernameOf, bool Function(List<int> key, List<int> message, List<int> signature)? verify, DateTime Function()? now, this.verbose = false, Duration? bodyPause, Duration? bodyWhole, Duration? bodyRateEvery, Random? random})
-      : _verify = verify ?? P256.verify,
+  Market({required this.dir, MarketTeam? team, this.config = const MarketConfig(), required this.ownsName, required this.whoOf, required this.adminSignedIn, required this.claimedOn, this.usernameOf, bool Function(List<int> key, List<int> message, List<int> signature)? verify, DateTime Function()? now, this.verbose = false, Duration? bodyPause, Duration? bodyWhole, Duration? bodyRateEvery, Random? random})
+      : _team = team ?? MarketTeam(),
+        _verify = verify ?? P256.verify,
         _now = now ?? DateTime.now,
         _bodyPause = bodyPause ?? const Duration(seconds: 30),
         _bodyWhole = bodyWhole ?? const Duration(seconds: 60),
@@ -212,6 +216,7 @@ class Market {
   /// `<data>/market`.
   final Directory dir;
   final MarketConfig config;
+  final MarketTeam _team;
 
   /// Whether the install [id] holds the username [name] (Handles.ownsName).
   final bool Function(String id, String name) ownsName;
@@ -277,7 +282,7 @@ class Market {
   static const largeBody = 64 * 1024;
 
   /// How lately the admin must have signed in to approve, list, withdraw or block.
-  static const freshAdmin = Duration(minutes: 30);
+  static const freshAdmin = TeamProtocol.lifetime;
 
   /// How long an id with no approved version is held after its last open submission closes.
   static const idHeld = Duration(days: 30);
@@ -331,7 +336,10 @@ class Market {
     'too_new': (403, 'A username can submit plugins a week after it\'s claimed.'),
     'blocked': (403, 'This account can\'t submit plugins.'),
     'needs_verified': (403, 'Verify your number in Settings first.'),
-    'not_admin': (403, 'Sign in on Settings › Admin again to do that.'),
+    'not_admin': (403, 'This action needs administrator access.'),
+    'review_denied': (403, 'Open Admin again with an approved Team Uplink wallet.'),
+    'team_unavailable': (503, 'Could not confirm Team Uplink membership. Try again.'),
+    'web_code': (403, 'Get a new submission code from Plugins in Uplink and try again.'),
     'name_used': (409, 'Another developer has sent plugins under that username.'),
     'id_taken': (409, 'Another developer has a plugin with that id. Give yours another id in its file.'),
     'version_not_newer': (409, 'That version isn\'t newer than the one listed.'),
@@ -511,11 +519,25 @@ class Market {
       }
       final a = await _signed(r);
       try {
+        // Only plugin review routes accept wallet delegation. Sealed reports of
+        // people, account management and developer submissions are separate.
+        if (route >= 10 && route <= 21 && route != 13) {
+          final proofs = r.headers[TeamProtocol.header];
+          if (proofs != null && proofs.length != 1) throw const _Refused('bad_request');
+          try {
+            a.reviewer = await _team.authorize(a.key, proofs?.single ?? '', _ms());
+          } catch (_) {
+            throw const _Refused('team_unavailable');
+          }
+          if (proofs != null && a.reviewer == null) throw const _Refused('review_denied');
+        }
         switch (route) {
           case 7:
             return await _report(r, a);
           case 8:
             return await _oneAtATime(() => _submit(r, a));
+          case 26:
+            return await _webCode(r, a);
           case 9:
             return await _mine(r, a);
           case 10:
@@ -588,6 +610,8 @@ class Market {
         return (way({'POST': 7}), null);
       case ['submissions']:
         return (way({'POST': 8}), null);
+      case ['web-code']:
+        return (way({'POST': 26}), null);
       case ['mine']:
         return (way({'GET': 9}), null);
       case ['submissions', final sid] when _sid.hasMatch(sid):
@@ -846,9 +870,8 @@ class Market {
     throw const _Refused('bad_json');
   }
 
-  /// Refuses not_admin unless [a] is signed in to the admin page; [fresh], within the last [freshAdmin].
   void _admin(_Asker a, {bool fresh = false}) {
-    if (!(fresh ? adminSignedIn(a.id, within: freshAdmin) : adminSignedIn(a.id))) throw const _Refused('not_admin');
+    if (a.reviewer == null || (fresh && _ms() - a.reviewer!.at >= freshAdmin.inMilliseconds)) throw const _Refused('not_admin');
   }
 
   /// Whether [key]'s [sig] (both base64) is over [words]: a review key's approval, withdrawal or retirement.
@@ -893,7 +916,8 @@ class Market {
       'ok': true,
       'market': 1,
       'format': packFormat,
-      'formats': [packFormat, formFormat],
+      'formats': [packFormat, formFormat, effectFormat, coreFormat, sdkFormat],
+      'effectPermissions': [for (final p in EffectPermission.values) p.wire],
       'open': config.on,
       'limits': {'package': config.maxPackage, 'icon': PackLimits.iconChars, 'shot': config.maxShot, 'shotSide': PackLimits.shotMax, 'shots': config.maxShots, 'body': config.maxBody, 'notes': notesMost},
       'labels': packLabels,
@@ -1084,7 +1108,7 @@ class Market {
   }
 
   Future<void> _abuseList(HttpRequest r, _Asker a) {
-    _admin(a);
+    if (!adminSignedIn(a.id)) throw const _Refused('not_admin');
     return _answer(r, 200, {
       'ok': true,
       'reports': [for (final x in _store.abuse.values.toList().reversed) {'rid': x.rid, 'sealed': x.sealed, 'at': x.at, 'done': x.done, 'doneAt': x.doneAt}],
@@ -1093,7 +1117,7 @@ class Market {
 
   /// Route 25: a report of a person dealt with.
   Future<void> _abuseResolve(HttpRequest r, _Asker a, String rid) {
-    _admin(a);
+    if (!adminSignedIn(a.id)) throw const _Refused('not_admin');
     final j = _object(a.body);
     if (j.length != 1 || j['done'] != true) throw const _Refused('bad_request');
     final x = _store.abuse[rid];
@@ -1125,9 +1149,40 @@ class Market {
   /// Whether a submission of [plugin] is still open: sent, in review, or sent back for changes.
   bool _hasOpen(String plugin) => _store.submissions.values.any((s) => s.plugin == plugin && s.open);
 
+  // Scoped, one-use grants for the website. Only a signed-in author with
+  // a claimed username may issue one. No reusable account key leaves the app.
+  final _webCodes = <String, ({String id, String key, int until})>{};
+  String _codeHash(String code) => hexOf(sha256(utf8.encode(code)));
+
+  Future<void> _webCode(HttpRequest r, _Asker a) {
+    if (_object(a.body).isNotEmpty) throw const _Refused('bad_request');
+    final name = usernameOf?.call(a.id);
+    if (name == null || !ownsName(a.id, name)) throw const _Refused('not_owner');
+    if (_store.developers[a.id]?.blocked ?? false) throw const _Refused('blocked');
+    if (config.needVerified && whoOf(a.id) == null) throw const _Refused('needs_verified');
+    final claimed = claimedOn(a.id);
+    if (claimed != null && _now().isBefore(claimed.add(Duration(days: config.nameAgeDays)))) throw const _Refused('too_new');
+    final now = _ms();
+    _webCodes.removeWhere((_, g) => g.until <= now || g.id == a.id);
+    if (_webCodes.length >= 1000) throw const _Refused('busy');
+    final code = _newId(16, (c) => _webCodes.containsKey(_codeHash(c)));
+    _webCodes[_codeHash(code)] = (id: a.id, key: a.key, until: now + const Duration(minutes: 10).inMilliseconds);
+    return _answer(r, 200, {'ok': true, 'code': code, 'username': name});
+  }
+
   /// Route 8, one at a time, its checks in order: who may submit, the request, the package's bytes, its top level, the
   /// username, the id, the version, the screenshots, the quotas; a check stops there; then it is kept.
   Future<void> _submit(HttpRequest r, _Asker a) async {
+    final j = _object(a.body);
+    if (j.containsKey('webCode')) {
+      final code = j.remove('webCode');
+      if (code is! String || !_devId.hasMatch(code) || j.containsKey('check')) throw const _Refused('web_code');
+      final grant = _webCodes.remove(_codeHash(code));
+      if (grant == null || grant.until <= _ms()) throw const _Refused('web_code');
+      // This substitution exists only inside route 8. All ownership, version,
+      // quota and content checks below run for the author, from the browser IP.
+      a = _Asker(id: grant.id, key: grant.key, body: a.body, address: a.address, release: a.release);
+    }
     final now = _now();
     final at = now.millisecondsSinceEpoch;
     if (_store.developers[a.id]?.blocked ?? false) throw const _Refused('blocked');
@@ -1136,7 +1191,6 @@ class Market {
     final claimed = claimedOn(a.id);
     if (claimed != null && now.isBefore(claimed.add(Duration(days: config.nameAgeDays)))) throw const _Refused('too_new');
 
-    final j = _object(a.body);
     final check = j.containsKey('check');
     var shots = const <Object?>[];
     var notes = '';
@@ -1344,13 +1398,13 @@ class Market {
     return true;
   }
 
-  /// A submission's owner's, or review's (signed in within the last 8 hours) where [admin].
+  /// A submission's owner's, or a delegated Team Uplink reviewer's where [admin].
   MarketSubmission _submissionFor(_Asker a, String sid, {bool admin = true}) {
     final s = _store.submissions[sid];
     if (s == null) throw const _Refused('not_found');
     if (s.owner == a.id) return s;
     if (!admin) throw const _Refused('not_found');
-    if (!adminSignedIn(a.id)) throw const _Refused('not_admin');
+    _admin(a);
     return s;
   }
 
@@ -1535,16 +1589,16 @@ class Market {
   static Map<String, Object?>? _approvalOf(Object? j) {
     if (j is! Map || j.length != 7) return null;
     final v = j['v'], plugin = j['plugin'], version = j['version'], sha = j['sha256'], key = j['key'], sig = j['sig'], at = j['at'];
-    if (v != 1 || plugin is! String || version is! String || sha is! String || key is! String || sig is! String || at is! int) return null;
-    return {'v': 1, 'plugin': plugin, 'version': version, 'sha256': sha, 'key': key, 'sig': sig, 'at': at};
+    if (v is! int || (v != 1 && v != 2) || plugin is! String || version is! String || sha is! String || key is! String || sig is! String || at is! int) return null;
+    return {'v': v, 'plugin': plugin, 'version': version, 'sha256': sha, 'key': key, 'sig': sig, 'at': at};
   }
 
   /// A PackRevocation of exactly its fields, or null.
   static Map<String, Object?>? _revocationOf(Object? j) {
     if (j is! Map || j.length != 7) return null;
     final v = j['v'], plugin = j['plugin'], sha = j['sha256'], at = j['at'], why = j['why'], key = j['key'], sig = j['sig'];
-    if (v != 1 || plugin is! String || sha is! String || at is! int || why is! String || key is! String || sig is! String) return null;
-    return {'v': 1, 'plugin': plugin, 'sha256': sha, 'at': at, 'why': why, 'key': key, 'sig': sig};
+    if (v is! int || (v != 1 && v != 2) || plugin is! String || sha is! String || at is! int || why is! String || key is! String || sig is! String) return null;
+    return {'v': v, 'plugin': plugin, 'sha256': sha, 'at': at, 'why': why, 'key': key, 'sig': sig};
   }
 
   /// A PackRetirement of exactly its fields, or null.
@@ -1560,6 +1614,9 @@ class Market {
   /// signature doesn't check out.
   String? _approvalProblem(Map<String, Object?>? x, MarketSubmission s, String key) {
     if (x == null || x['plugin'] != s.plugin || x['version'] != s.version || x['sha256'] != s.sha256 || x['key'] != key) return 'bad_approval';
+    if (x['v'] == 2) {
+      return _team.recover(TeamProtocol.approve(s.plugin, s.version, s.sha256), x['sig'] as String) == key ? null : 'bad_approval';
+    }
     if (_retiredKeys.contains(key) || (config.reviewKeys.isNotEmpty && !config.reviewKeys.contains(key))) return 'bad_approval';
     if (!_signedBy(key, approvalWords(s.plugin, s.version, s.sha256), x['sig'] as String)) return 'bad_approval';
     return null;
@@ -1574,6 +1631,9 @@ class Market {
     if (!p.versions.any((v) => v.sha256 == x['sha256'])) return 'not_found';
     final why = x['why'] as String;
     if (x['key'] != key || why.isEmpty || why.length > whyMost || !packTextOk(why)) return 'bad_approval';
+    if (x['v'] == 2) {
+      return _team.recover(TeamProtocol.revoke(p.id, x['sha256'] as String, x['at'] as int, why), x['sig'] as String) == key ? null : 'bad_approval';
+    }
     if (config.reviewKeys.isNotEmpty && !config.reviewKeys.contains(key)) return 'bad_approval';
     if (!_signedBy(key, revocationWords(p.id, x['sha256'] as String, x['at'] as int, why), x['sig'] as String)) return 'bad_approval';
     return null;
@@ -1652,12 +1712,12 @@ class Market {
         final listed = p.current;
         if (listed != null && compareVersions(s.version, listed.version) <= 0) throw const _Refused('version_not_newer');
         final x = _approvalOf(approval);
-        final problem = _approvalProblem(x, s, a.key);
+        final problem = _approvalProblem(x, s, a.reviewer!.key);
         if (problem != null) throw _Refused(problem);
         // Earlier versions withdrawn in the same step, each checked as a withdrawal by itself is, all before any is done.
         final withdrawals = [for (final e in (revokes as List?) ?? const []) _revocationOf(e)];
         for (final w in withdrawals) {
-          final why = _revocationProblem(w, p, a.key);
+          final why = _revocationProblem(w, p, a.reviewer!.key);
           if (why != null) throw _Refused(why);
         }
         if (!_withdrawalsFit(revocations: [for (final w in withdrawals) w!])) throw const _Refused('withdrawals_full');
@@ -1709,7 +1769,7 @@ class Market {
     final p = _store.plugins[id];
     if (p == null) throw const _Refused('not_found');
     final owner = p.owner == a.id;
-    final admin = adminSignedIn(a.id, within: freshAdmin);
+    final admin = a.reviewer != null && (_ms() - a.reviewer!.at < freshAdmin.inMilliseconds);
     if (!owner && !admin) throw const _Refused('not_admin');
     final current = p.current;
     if (current == null) throw const _Refused('wrong_state');
@@ -1743,7 +1803,7 @@ class Market {
     final x = _revocationOf(_object(a.body));
     final p = _store.plugins[id];
     if (p == null) throw const _Refused('not_found');
-    final problem = _revocationProblem(x, p, a.key);
+    final problem = _revocationProblem(x, p, a.reviewer!.key);
     if (problem != null) throw _Refused(problem);
     if (!_withdrawalsFit(revocations: [x!])) throw const _Refused('withdrawals_full');
     final kept = _withdrawVersion(p, x, a.id);
@@ -1867,6 +1927,7 @@ class Market {
   void _prune() {
     final now = _ms();
     _pruneReplays(now);
+    _webCodes.removeWhere((_, grant) => grant.until <= now);
     for (final w in [_signedByAddress, _reads, _listReads]) {
       w.prune(now);
     }
@@ -1912,6 +1973,7 @@ class _Asker {
 
   /// The hub id of its key (FilesRoster.idOf), and the key as an approval names it (base64 of its 33 bytes).
   final String id, key;
+  ({String key, int at})? reviewer;
   final Uint8List body;
   final String address;
 

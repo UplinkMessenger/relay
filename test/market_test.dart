@@ -15,6 +15,11 @@ import 'package:ghost_relay/files_roster.dart';
 import 'package:ghost_relay/market.dart';
 import 'package:ghost_relay/market_pack.dart';
 import 'package:ghost_relay/market_store.dart';
+import 'package:ghost_relay/market_team.dart';
+import 'package:ghost_relay/market_team_protocol.dart';
+import 'package:ghost_relay/names_chain.dart';
+import 'package:ghost_relay/secp256k1.dart';
+import 'package:ghost_relay/eip712.dart';
 import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/sha256.dart';
@@ -90,6 +95,18 @@ Uint8List shotPng(int n, {int w = 400, int h = 800, int fill = 16}) => png(w, h,
 
 Map<String, Object?> shotOf(List<int> bytes) => {'mime': 'image/png', 'data': base64Encode(bytes)};
 
+// Existing v1 fixtures stand in for the reviewer to exercise legacy signatures
+// and persisted data. Production only returns wallet addresses from authorize.
+class _FixtureTeam extends MarketTeam {
+  _FixtureTeam(this.adminAt);
+  final Map<String, DateTime> adminAt;
+  @override
+  Future<({String key, int at})?> authorize(String key, String proof, int now) async {
+    final at = adminAt[FilesRoster.idOf(base64Decode(key))]?.millisecondsSinceEpoch;
+    return at == null || now - at >= const Duration(hours: 8).inMilliseconds ? null : (key: key, at: at);
+  }
+}
+
 void main() {
   late Directory dir;
   late Relay relay;
@@ -106,8 +123,9 @@ void main() {
   bool Function(List<int> key, List<int> message, List<int> sig)? fake;
   final maya = Sender(1), sam = Sender(2), matt = Sender(3), ada = Sender(4), theo = Sender(5);
 
-  Future<void> boot({MarketConfig config = const MarketConfig(), Feedback? feedback, Files? files, Duration? bodyPause, Duration? bodyRateEvery}) async {
+  Future<void> boot({MarketTeam? team, MarketConfig config = const MarketConfig(), Feedback? feedback, Files? files, Duration? bodyPause, Duration? bodyRateEvery}) async {
     market = Market(
+      team: team ?? _FixtureTeam(adminAt),
       dir: Directory('${dir.path}/market'),
       config: config,
       ownsName: (id, name) => names[id] == name,
@@ -514,6 +532,22 @@ void main() {
       expect((await submit(maya, packOf())).status, 201);
     });
 
+    test('a scoped visual pack reaches review through the submission route', () async {
+      final visual = packOf(id: 'pulse', changes: {
+        'format': 'ghost-plugin/3',
+        'permissions': [
+          {'permission': 'perm.composer.typing'},
+          {'permission': 'perm.renderer.write', 'scope': {'surfaces': ['window.content'], 'operations': ['shake']}},
+        ],
+        'settings': [{'type':'toggle', 'label':'Motion', 'key':'motion', 'default':true}],
+        'rules': {'effects': [
+          {'on': 'composer.typed', 'surface': 'window.content', 'operation': 'shake', 'durationMs': 90, 'amplitudeX': 2, 'amplitudeY': 1, 'enabledBy':'motion'},
+        ]},
+      });
+      final response = await submit(maya, visual);
+      expect(response.status, 201, reason: response.json.toString());
+    });
+
     test('GET /market says what the store takes', () async {
       final got = await call('GET', '/market');
       expect(got.headers.contentType?.mimeType, 'application/json');
@@ -525,7 +559,8 @@ void main() {
         'ok': true,
         'market': 1,
         'format': 'ghost-plugin/1',
-        'formats': ['ghost-plugin/1','ghost-plugin/2'],
+        'formats': ['ghost-plugin/1','ghost-plugin/2','ghost-plugin/3','ghost-plugin/4','uplink-plugin/1'],
+        'effectPermissions': ['perm.composer.typing','perm.renderer.write','perm.theme.read'],
         'open': true,
         'limits': {'package': 262144, 'icon': 48000, 'shot': 1048576, 'shotSide': 2400, 'shots': 4, 'body': 6291456, 'notes': 1000},
         'labels': ['bills', 'codes', 'deliveries', 'events', 'filters', 'health', 'language', 'money', 'quiet', 'replies', 'safety', 'school', 'shopping', 'sorting', 'travel', 'work'],
@@ -538,6 +573,34 @@ void main() {
   });
 
   group('submissions', () {
+    test('a portable tool survives submission, approval and public download byte for byte', () async {
+      final json = jsonDecode(utf8.decode(packOf(id: 'shout'))) as Map<String, dynamic>;
+      json.remove('settings');
+      json.remove('links');
+      json.addAll({
+        'name': 'Shout',
+        'format': sdkFormat,
+        'permissions': ['ui.tool', 'call.sounds', 'call.music', 'call.dj'],
+        'rules': {
+          'tool': {
+            'slots': ['call.controls'],
+            'pads': [{'label': 'Cue', 'stock': 'ding'}],
+            'music': {'provider': 'spotify', 'host': true},
+            'inputs': {'title': 'Title'},
+            'lines': {
+              'Uppercase': [['read', 'title'], ['upper']],
+            },
+          },
+        },
+      });
+      final bytes = canonicalBytes(json);
+      await approved(maya, bytes);
+      final fetched = await call('GET', '/market/packages/${shaOf(bytes)}');
+      expect(fetched.status, 200);
+      expect(fetched.bytes, bytes);
+    });
+
+
     test('a good one is 201, and in mine, with its notes and its screenshots', () async {
       final a = shotPng(1), b = shotPng(2);
       final package = packOf(shots: [shaOf(a), shaOf(b)]);
@@ -807,6 +870,64 @@ void main() {
       expect([for (final a in got) a.status]..sort(), [201, 409]);
       expect(got.firstWhere((a) => a.status == 409).error, 'id_taken');
     });
+  });
+
+  test('one web submission per code, signed and owned by the app author', () async {
+    Future<String> issue() async => (await call('POST', '/market/web-code', as: maya, json: {})).json['code'] as String;
+    Future<Answer> send(String token, {String developer = 'maya'}) => call('POST', '/market/submissions', as: theo, json: {
+      'webCode': token, 'package': base64Encode(packOf(developer: developer)), 'agree': true,
+    });
+    final old = await issue();
+    final one = await issue();
+    expect((await send(old)).error, 'web_code');
+    expect((await send(one, developer: 'sam')).error, 'not_owner');
+    final expired = await issue();
+    now = now.add(const Duration(minutes: 11));
+    expect((await send(expired)).error, 'web_code');
+    final token = await issue();
+    expect((await send(token)).status, 201);
+    expect((await send(token)).error, 'web_code');
+    expect((await call('GET', '/market/mine', as: maya)).json['submissions'], hasLength(1));
+    expect((await call('GET', '/market/mine', as: theo)).json['submissions'], isEmpty);
+    expect((await call('GET', '/market/catalog')).json['plugins'], isEmpty);
+  });
+
+  test('Team Uplink checks device, roster and wallet signature before publication', () async {
+    await relay.stop();
+    final secret = [...List.filled(31, 0), 1];
+    final wallet = Secp256k1.addressOfScalar(secret);
+    String word(int n) => n.toRadixString(16).padLeft(64, '0');
+    var roster = '0x${word(10143)}${word(64)}${word(1)}${wallet.substring(2).padLeft(64, '0')}';
+    await boot(team: MarketTeam(rpc: RpcNamesChain(['fixture'], post: (_, request) async {
+      expect(request['method'], 'eth_call');
+      expect((request['params'] as List).first['to'], TeamProtocol.contract);
+      return {'result': roster};
+    })));
+    String sign(String words) => Eip712.hex0x(Secp256k1.signDigest(secret, Secp256k1.personalHash(utf8.encode(words))));
+    final at = now.millisecondsSinceEpoch;
+    final headers = {TeamProtocol.header: '$at.${sign(TeamProtocol.access(matt.keyB64, at))}'};
+    final package = packOf(), sha = shaOf(package);
+    final sid = (await submit(maya, package)).json['submission']['sid'];
+    adminAt[matt.id] = now;
+    expect((await call('GET', '/market/review', as: matt)).status, 403);
+    expect((await call('GET', '/market/review', as: sam, headers: headers)).status, 403);
+    expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 200);
+    Future<Answer> publish(String signedHash) => call('POST', '/market/review/$sid', as: matt, headers: headers, json: {
+      'decision': 'approve', 'approval': {'v': 2, 'plugin': 'mybills', 'version': '1.0.0', 'key': wallet, 'at': at,
+        'sha256': sha, 'sig': sign(TeamProtocol.approve('mybills', '1.0.0', signedHash))},
+    });
+    expect((await publish('0' * 64)).error, 'bad_approval');
+    expect((await publish(sha)).status, 200);
+    expect((await call('GET', '/market/catalog')).json['plugins'].single['approval']['key'], wallet);
+    now = now.add(const Duration(minutes: 31));
+    expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 403);
+    now = now.subtract(const Duration(minutes: 30));
+    roster = '0x${word(10143)}${word(64)}${word(0)}';
+    expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 403);
+    expect((await call('GET', '/market/submissions/$sid/package', as: matt, headers: headers)).status, 403);
+    expect((await call('POST', '/market/plugins/mybills/listing', as: matt, headers: headers, json: {'listed': false})).status, 403);
+    roster = '0x';
+    expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 503);
   });
 
   group('review', () {
