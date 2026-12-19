@@ -77,11 +77,11 @@ void main() {
     handles.earn(maya, 600, 'Running a relay', hold: const Duration(days: 30), ref: 'relay:r1:2026-12-07');
     expect(handles.soulsOf(maya), 1600);
 
-    expect(handles.buy(maya, 'np:brackets').error, isNull);
+    expect(handles.buy(maya, 'd:galaxy-swirl').error, isNull);
     expect((buckets.boundOf(maya), buckets.freeOf(maya, handles.soulsOf(maya)), buckets.heldOf(maya)), (0, 500, 600));
-    expect(handles.buy(maya, 'np:squiggle').error, isNull);
+    expect(handles.buy(maya, 'pe:aurora').error, isNull);
     expect((buckets.boundOf(maya), buckets.freeOf(maya, handles.soulsOf(maya)), buckets.heldOf(maya)), (0, 0, 600));
-    expect(handles.buy(maya, 'ne:aurora').error, isNull);
+    expect(handles.buy(maya, 'ne:prism').error, isNull);
     expect(buckets.heldOf(maya), 100);
     expect(handles.soulsOf(maya), 100);
   });
@@ -100,7 +100,7 @@ void main() {
     await open(welcome: 0);
     await named(maya, 'maya');
     handles.earn(maya, 600, 'Running a relay', hold: const Duration(days: 30), ref: 'relay:r1:2026-12-07');
-    expect(handles.buy(maya, 'ne:aurora').error, isNull);
+    expect(handles.buy(maya, 'ne:prism').error, isNull);
     expect(handles.soulsOf(maya), 100);
 
     expect(handles.clawback(maya, 'relay:r1', 'The relay was not real'), 100);
@@ -128,7 +128,7 @@ void main() {
     await open(welcome: 0);
     await named(maya, 'maya');
     handles.earn(maya, 600, 'Running a relay', hold: const Duration(days: 30), ref: 'relay:r1:2026-12-07');
-    expect(handles.buy(maya, 'ne:aurora').error, isNull);
+    expect(handles.buy(maya, 'ne:prism').error, isNull);
     expect(handles.clawback(maya, 'relay:r1', 'Fake'), 100);
     expect(buckets.debtOf(maya), 500);
     // A second fake relay's day pays the debt...
@@ -153,7 +153,7 @@ void main() {
     await open(welcome: 0);
     await named(maya, 'maya');
     handles.giveBounty(maya, 500, 'A bug found');
-    expect(handles.buy(maya, 'np:brackets').error, isNull);
+    expect(handles.buy(maya, 'd:galaxy-swirl').error, isNull);
     // Read back now, as after a crash: the total and the bound agree.
     final again = Handles(dataDir: dir, now: () => clock)..load();
     expect(again.soulsOf(maya), handles.soulsOf(maya));
@@ -176,7 +176,7 @@ void main() {
     await named(maya, 'maya');
     await named(kevin, 'kevin');
     handles.earn(maya, 600, 'Running a relay', hold: const Duration(days: 30), ref: 'relay:r1:2026-12-07');
-    expect(handles.buy(maya, 'ne:aurora').error, isNull);
+    expect(handles.buy(maya, 'ne:prism').error, isNull);
     expect(handles.clawback(maya, 'relay:r1', 'Fake'), 100);
     expect(buckets.debtOf(maya), 500);
     handles.giveBounty(maya, 700, 'A bug found');

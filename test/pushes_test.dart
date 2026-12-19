@@ -276,6 +276,12 @@ void main() {
     expect(der.sublist(der.length - 33), P256.publicOf(scalar));
   }, skip: Platform.isWindows);
 
+  test('the generic iOS alert uses the bundled message tone', () {
+    final aps = jsonDecode(Apns.payload)['aps'];
+    expect(aps['sound'], 'new-message.wav');
+    expect(aps['alert'], {'title': 'Uplink', 'body': 'New message'});
+  });
+
   test('Apple\'s token is given to curl on its standard input, never among its arguments', () async {
     final (args, input) = Apns.curlFor('https://api.push.apple.com/3/device/abc', jwt: 'aaa.bbb.ccc', topic: 'com.example.app');
     expect(args.join(' '), isNot(contains('aaa.bbb.ccc')));

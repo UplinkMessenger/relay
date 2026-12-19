@@ -238,7 +238,7 @@ void main() {
     await old.signIn(relay);
     await old.claim('maya');
     relay.handles.giveBounty(old.id, 700, 'bug bounty');
-    expect(relay.handles.buy(old.id, 'ne:sparkle').error, isNull);
+    expect(relay.handles.buy(old.id, 'ne:prism').error, isNull);
     await next.signIn(relay);
     await handOver(relay, next, moveOf(old, next));
 
@@ -251,7 +251,7 @@ void main() {
     expect(relay.moves.settle(), hasLength(1));
     await net.settle();
     expect(relay.handles.soulsOf(next.id), 200);
-    expect(relay.handles.ownedOf(next.id), ['ne:sparkle']);
+    expect(relay.handles.ownedOf(next.id), ['ne:prism']);
     expect(relay.handles.soulsOf(old.id), 0);
     expect(next.said.lastWhere((m) => m['dir'] == 'souls'), containsPair('n', 200), reason: 'told where it is connected');
     expect(relay.moves.settle(), isEmpty, reason: 'once');
