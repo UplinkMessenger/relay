@@ -277,8 +277,7 @@ class Handles {
   SpendQuote shopQuote(String id, Map<String, dynamic> j) {
     final item = j['item'];
     if (item is! String) return const SpendQuote.refused('item');
-    final m = _itemShape.firstMatch(item);
-    final price = m == null ? null : (itemPrices[item] ?? shopPrices[m.group(1)]);
+    final price = _shopPrice(item);
     if (price == null) return const SpendQuote.refused('item');
     final mine = _owned[id] ?? const <String>[];
     if (mine.contains(item)) return const SpendQuote.refused('owned');
@@ -495,6 +494,9 @@ class Handles {
     'd:lotus-3': 2000,
     'd:lotus-4': 3000,
     'd:lotus-5': 5000,
+    'd:crystal-valley': 1000,
+    'np:crystal-valley': 1000,
+    'fr:crystal-valley': 1000,
     'fr:star-spine': 5000,
     'fr:star-spine-2': 1000,
     'fr:star-spine-3': 2000,
@@ -512,6 +514,13 @@ class Handles {
     'np:orbit-5': 2500,
   };
   static final _levelShape = RegExp(r'^(.+)-([2-9])$');
+
+  static int? _shopPrice(String item) {
+    // The single-level border has no upgrades at the generic decoration price.
+    if (item.startsWith('d:crystal-valley-')) return null;
+    final m = _itemShape.firstMatch(item);
+    return m == null ? null : (itemPrices[item] ?? shopPrices[m.group(1)]);
+  }
 
   /// What must be held before [item] is sold: a level's the level before it (the piece itself before its second); null
   /// for an item that is no level.
@@ -531,8 +540,7 @@ class Handles {
   /// level before isn't theirs yet).
   ({String? error, bool again}) buy(String id, String item) {
     if (_chainOnly) return (error: (_owned[id] ?? const []).contains(item) ? null : 'chain', again: true);
-    final m = _itemShape.firstMatch(item);
-    final price = m == null ? null : (itemPrices[item] ?? shopPrices[m.group(1)]);
+    final price = _shopPrice(item);
     if (price == null) return (error: 'item', again: false);
     final mine = _owned[id] ??= [];
     if (mine.contains(item)) return (error: null, again: true);

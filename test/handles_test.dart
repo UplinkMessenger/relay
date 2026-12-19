@@ -418,6 +418,27 @@ void main() {
     expect(a.ownedOf(alice), ['ne:aurora', 'd:saturn', 'pe:love', 'np:brackets']);
   });
 
+  test('Crystal Valley pieces cost 1000 each in both checkouts and stay owned independently', () {
+    final a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
+    const items = ['d:crystal-valley', 'np:crystal-valley', 'fr:crystal-valley'];
+    expect(a.buy(alice, items.first).error, 'not_enough');
+    a.giveBounty(alice, 3000, 'test');
+    for (final (i, item) in items.indexed) {
+      expect(a.shopQuote(alice, {'item': item}).n, 1000);
+      expect(a.buy(alice, item), (error: null, again: false));
+      expect(a.buy(alice, item), (error: null, again: true));
+      expect(a.shopQuote(alice, {'item': item}).error, 'owned');
+      expect(a.buy(alice, '$item-2').error, 'item');
+      expect(a.shopQuote(alice, {'item': '$item-2'}).error, 'item');
+      expect(a.soulsOf(alice), 2000 - i * 1000);
+      expect(a.ownedOf(alice), items.take(i + 1));
+    }
+    a.save();
+    final restored = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
+    expect(restored.ownedOf(alice), items);
+    expect(restored.soulsOf(alice), 0);
+  });
+
   // Matt, 2026-12-02: the Galaxy nameplate "for 5,000 stardust ... have the badge cost additional stardust to level up".
   test('the shop: the Galaxy nameplate for 5,000 Stardust, each level after at its own price, one only after the one before', () async {
     final a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
