@@ -54,6 +54,15 @@ from Caddy's `request_body`), a `502` while the relay restarts. A page across ad
 a failed request, which the app takes as the relay out of reach (an upload waits and tries again). satellite.im's blocks
 (`tool/deploy-site.mjs`) let a Files request carry 10 MiB, over the app's pieces of 4 MB and their seals.
 
+## Feedback budgets
+
+Configured feedback forwarding accepts five reports per signed install per hour, 20 per day and 300 per relay per
+day. Each address gets 30 body reads per clock hour. A QA install can receive a temporary increase to 20 per hour
+and 80 per day with `GHOST_FEEDBACK_QA` (see `deploy/relay.env.example`). The expiry must be within 24 hours at
+startup. The service, address, 10 MiB body and four concurrent read limits still apply. These counters are in
+memory. Read `feedbackPending`, `feedbackFailed` and `feedbackRefused` in the local readiness response for pending
+deliveries, delivery failures and quota refusals. Failure logs omit feedback content and destination responses.
+
 ## The hub
 
 The same program also serves **the hub** at any address ending `/hub`: where two people's apps find each other
@@ -544,14 +553,20 @@ a quarter of `GHOST_ACCT_MB` together.
 
 **The hub's packets for people who are away**, and what a room keeps for whoever joins later (a space's words,
 deletions, roster and reactions), are held in memory, and a restart loses them, unless the relay's keeper sets
-`GHOST_HUB_KEEP_HELD=1` (off by default; `lib/held_store.dart`). Then they are on the machine's disk too, under
-`<data>/held/` (`/var/lib/ghost-relay/held` on the box), for as long as the hub holds them: until handed over, and
-never more than thirty days. Each is kept exactly as sealed by the apps, which the relay cannot open, with what is
+`GHOST_HUB_KEEP_HELD=1` (off for the raw CLI, on in generated settings, `lib/held_store.dart`). Then they are on disk too, under
+`<data>/held/` (`/var/lib/ghost-relay/held` on the box), for delivery until handed over or expired, up to thirty days. Each is kept exactly as sealed by the apps, which the relay cannot open, with what is
 needed to hand it over: for a packet held for someone, **whose name it is for, whose name sent it** (as the hub
 stamped it), when it came, and, for one an account sent to its own name, which of its devices sent it; for a room's,
 the room's name, the SHA-256 of its token and when it came. Nothing else: no address, no username, no number. So
-with it on, anyone who can read the box's disk can read who wrote to whom, and when, for the last week, as anyone
+with it on, anyone who can read the box's disk can read who wrote to whom and when for up to thirty days plus the purge window, as anyone
 who can read the relay's memory always could; with it off that goes with each restart.
+
+**Purge window.** On a healthy running relay, the ten-minute sweep starts retiring segments with records aged
+30 days, even on an idle volume. It rotates the current segment if needed and copies only live entries before
+deleting older files in sequence. Allow up to ten minutes after expiry plus disk rewrite time. A stopped relay
+runs the same check on startup. A storage failure can delay deletion until repaired. Monitor disk health, and
+exclude `held/` from snapshots and backups or expire their copies on the same schedule. Deleting a segment
+does not securely erase the underlying storage.
 
 It is written as append-only files, each record its length and a CRC-32: a stop (SIGTERM) writes everything, a crash
 or a `kill -9` loses at most the last fifth of a second, and a file torn half way is read up to the tear and the rest

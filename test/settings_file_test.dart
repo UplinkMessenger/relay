@@ -22,6 +22,13 @@ void main() {
     expect(publicHubFrom('not a host'), isNull);
   });
 
+  test('new account settings require approval and bind public sign-ins to the advertised authority', () {
+    final settings = parseSettings(standardSettings(publicHub: 'wss://relay.example.com:8443/hub'));
+    expect(settings['GHOST_HUB_NAMES'], 'relay.example.com:8443');
+    expect(settings['GHOST_ACCT_APPROVAL'], '1');
+    expect(parseSettings(standardSettings()).containsKey('GHOST_HUB_NAMES'), isFalse);
+  });
+
   test('the standard settings link with Uplink\'s official relays and no other, kept linked to the box, held on disk', () {
     final s = parseSettings(standardSettings(publicHub: 'wss://relay.example.com/hub', port: 9000));
     expect(s['PORT'], '9000');

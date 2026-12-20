@@ -1607,6 +1607,7 @@ class Hub {
       }
       if (box.isNotEmpty) _mail[e.key] = box;
     }
+    store.purgeThrough(min(cutoff, keptCutoff));
   }
 
   /// Who is here, by name: every device signed in under it (Matt, 2026-11-18: "I want desktop to be able to run
@@ -3031,6 +3032,7 @@ class Hub {
       }
       if (box.isEmpty) _mail.remove(id);
     }
+    _store?.purgeThrough(min(cutoff, keptCutoff));
   }
 }
 

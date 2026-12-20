@@ -83,6 +83,11 @@ PORT=$port
 # server › Your relays) by this address, and Uplink's relays pass messages to it there.
 ${publicHub == null ? '# GHOST_PUBLIC_HUB=wss://relay.example.com/hub' : 'GHOST_PUBLIC_HUB=$publicHub'}
 
+# Add every public alias before serving clients. Check v2 and approval support before upgrading older installations.
+${publicHub == null ? '# GHOST_HUB_NAMES=relay.example.com' : 'GHOST_HUB_NAMES=${Uri.parse(publicHub).authority}'}
+# Keep this enabled on the relay holding accounts. Regional forwarding relays can omit it.
+GHOST_ACCT_APPROVAL=1
+
 # Linked with Uplink's network: with Uplink's official relays and no other, so friends on any of them reach your
 # relay's people and theirs reach them. "open" links with any relay that proves its key (but GHOST_FED_BLOCK's).
 GHOST_FED=list

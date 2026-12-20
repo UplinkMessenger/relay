@@ -67,6 +67,33 @@ class HeldStore {
   static int _sizeOf(int at) => at & 0x1ffff;
   final SplayTreeMap<int, int> _segBytes = SplayTreeMap();
   final Map<int, int> _segLive = {};
+  // Include records that no longer stand: a drop hides their contents but
+  // does not remove the original bytes from the segment.
+  final Map<int, int> _oldestMs = {};
+  int _purgeThrough = 0;
+
+  void _noteAge(int segment, DateTime at) {
+    final ms = at.millisecondsSinceEpoch;
+    if ((_oldestMs[segment] ?? (ms + 1)) > ms) _oldestMs[segment] = ms;
+  }
+
+  /// Called by the hub after expiring its live records at startup and during
+  /// the idle sweep. Retire in sequence, so drops never precede their adds.
+  void purgeThrough(int cutoffMs) {
+    if (!_writing || degraded) return;
+    for (final e in _oldestMs.entries) {
+      if (e.value <= cutoffMs && e.key > _purgeThrough) _purgeThrough = e.key;
+    }
+    if (_purgeThrough == 0 || _segBytes.firstKey()! > _purgeThrough) return;
+    if (_cur <= _purgeThrough) {
+      _cur++;
+      _startSegment();
+    }
+    // The rotation and drops must reach disk before retiring even a segment
+    // with no live entries. The relay may receive no more writes.
+    flushNow();
+    _maybeCompact();
+  }
 
   /// The most that waits to be written before it is written without waiting for the timer: what waits is in memory.
   static const pendingMost = 4 << 20;
@@ -169,6 +196,7 @@ class HeldStore {
         _forget(seq);
         items.remove(seq);
         if (item != null) {
+          _noteAge(seg, item.at);
           _stand(seq, seg, off, size);
           if (wanted) items[seq] = item;
         }
@@ -401,6 +429,7 @@ class HeldStore {
     final bytes = _encode(kind, seq, item.withSeq(seq));
     _unwritten[seq] = item.frame;
     final at = _enqueue(bytes);
+    _noteAge(at.seg, item.at);
     _stand(seq, at.seg, at.off, bytes.length);
     return seq;
   }
@@ -513,12 +542,12 @@ class HeldStore {
   /// still stands in it is read from the file and appended as it is, and each is known by its new place only once the
   /// copy is written.
   void _maybeCompact() {
-    if (_compacting || !_writing) return;
+    if (_compacting || !_writing || degraded) return;
     final sealed = _segBytes.keys.where((s) => s != _cur).toList();
     if (sealed.isEmpty) return;
     final oldest = sealed.first;
     final standing = _segLive[oldest] ?? 0;
-    if (standing > 0 && diskBytes <= 2 * _liveBytes + slack) return;
+    if (oldest > _purgeThrough && standing > 0 && diskBytes <= 2 * _liveBytes + slack) return;
     if (standing > 0) {
       // Everything that waits is written first: the old segment is then whole on disk, and read from there.
       flushNow();
@@ -530,12 +559,19 @@ class HeldStore {
         return;
       }
       final moved = <({int seq, int seg, int off, int size})>[];
-      _replay(bytes, false, (seq, item, off, size) {
+      final end = _replay(bytes, false, (seq, item, off, size) {
         final at = _live[seq];
         if (item == null || at == null || _segOf(at) != oldest || _offOf(at) != off) return;
         final to = _enqueue(Uint8List.sublistView(bytes, off, off + size));
+        _noteAge(to.seg, item.at);
         moved.add((seq: seq, seg: to.seg, off: to.off, size: size));
       });
+      // A damaged segment may contain additional live records. Retain it
+      // and signal degraded storage instead of retiring a partial copy.
+      if (end != bytes.length || moved.length != standing) {
+        incomplete();
+        return;
+      }
       flushNow();
       if (_broken) return;
       for (final m in moved) {
@@ -562,8 +598,10 @@ class HeldStore {
       await _segFile(oldest).delete();
       _segBytes.remove(oldest);
       _segLive.remove(oldest);
+      _oldestMs.remove(oldest);
     } catch (e) {
-      // Left for the next look: a delete that failed leaves a segment read again, which is harmless.
+      // Retry on the next sweep, without an unbounded immediate retry loop.
+      return;
     } finally {
       _compacting = false;
     }

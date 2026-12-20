@@ -7,6 +7,9 @@
 # Or deploy/compose.yaml, which adds Caddy for TLS (and coturn for calls, if you want it).
 # Dart dependencies resolve offline. The runtime installs curl and the system CA bundle.
 
+# Release builds provide the exact native executable already tested by the program job.
+# BuildKit prunes the unused input stage in each mode.
+ARG PROGRAM_SOURCE=build
 FROM dart:3.11 AS build
 WORKDIR /src
 COPY pubspec.yaml ./
@@ -17,13 +20,18 @@ COPY lib ./lib
 RUN sed -i '/^dev_dependencies:/,$d' pubspec.yaml && dart pub get --offline
 RUN mkdir -p /out/data && dart compile exe bin/relay.dart -o /out/ghost-relay
 
+FROM scratch AS prebuilt
+COPY out /out
+
+FROM ${PROGRAM_SOURCE} AS program
+
 # APNs uses the HTTP/2 client in curl. Keep the runtime unprivileged.
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out/ghost-relay /app/ghost-relay
+COPY --from=program /out/ghost-relay /app/ghost-relay
 # What it keeps (pairings, usernames, sealed backups, Files, the Marketplace) lives in /data, owned by the user it runs
 # as: never root.
-COPY --from=build --chown=65532:65532 /out/data /data
+COPY --from=program --chown=65532:65532 /out/data /data
 USER 65532:65532
 VOLUME /data
 EXPOSE 8787

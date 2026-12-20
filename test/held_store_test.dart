@@ -291,6 +291,64 @@ void main() {
     three.stop();
   });
 
+  test('idle expiry retires a partly filled segment and preserves younger mail across restart', () async {
+    final a = Install(), b = Install(), c = Install();
+    final one = hubOn();
+    await a.signInTo(one);
+    const marker = 'expired synthetic mail';
+    a.send(b.id, ascii.encode(marker));
+    await pumpEventQueue();
+    clock = clock.add(const Duration(hours: 3));
+    a.send(c.id, [5, 6]);
+    await pumpEventQueue();
+    final store = one.heldStore!;
+    store.flushNow();
+    final old = segmentsOf(tmp).single;
+    expect(latin1.decode(old.readAsBytesSync()), contains(marker));
+    clock = clock.add(Hub.holdFor - const Duration(hours: 3) + const Duration(minutes: 1));
+    one.sweep();
+    await _until(() => store.idle);
+    expect(old.existsSync(), isFalse);
+    expect(segmentsOf(tmp).map((f) => latin1.decode(f.readAsBytesSync())).join(), isNot(contains(marker)));
+    one.stop();
+    final two = hubOn();
+    expect(two.heldFor(b.id), 0);
+    expect(two.heldFor(c.id), 1);
+    two.stop();
+  });
+
+  test('startup purges old tombstoned records without waiting for a new write', () async {
+    final dir = Directory('${tmp.path}/held');
+    final store = HeldStore(dir)..load();
+    final old = store.addMail('ab' * 16, clock, null, Uint8List.fromList([7, 8]));
+    store.drop(old);
+    store.close();
+    final segment = segmentsOf(tmp).single;
+    clock = clock.add(Hub.holdFor + const Duration(minutes: 1));
+    final one = hubOn();
+    await _until(() => one.heldStore!.idle);
+    expect(segment.existsSync(), isFalse);
+    expect(one.heldStore!.live, 0);
+    one.stop();
+  });
+
+  test('a failed expiry rewrite preserves the original segment and reports degraded storage', () async {
+    final store = HeldStore(Directory('${tmp.path}/held'))..load();
+    addTearDown(store.close);
+    final old = store.addMail('ab' * 16, clock, null, Uint8List.fromList([1]));
+    store.addMail('cd' * 16, clock.add(const Duration(hours: 3)), null, Uint8List.fromList([2]));
+    store.flushNow();
+    final segment = segmentsOf(tmp).single;
+    final bytes = segment.readAsBytesSync();
+    bytes.last ^= 1;
+    segment.writeAsBytesSync(bytes);
+    store.drop(old);
+    store.purgeThrough(clock.millisecondsSinceEpoch);
+    await _until(() => store.idle);
+    expect(store.degraded, isTrue);
+    expect(segment.existsSync(), isTrue);
+  });
+
   test('a file torn anywhere is read up to the tear, never fatal, and a flipped byte ends the read there', () {
     final dir = Directory('${tmp.path}/held');
     final store = HeldStore(dir, flushEvery: const Duration(hours: 1))..load();

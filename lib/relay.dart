@@ -259,6 +259,7 @@ class Relay {
             'circleChunks': hub?.federation?.circleStore != null, 'circleMailbox': hub?.federation?.circleStore?.holdCopy != null,
             'historyAdmitted': hub?.circles?.admitted ?? 0, 'historyFailed': hub?.circles?.failed ?? 0,
             'historyRetries': hub?.circles?.retried ?? 0,
+            'feedbackPending': feedback?.pending ?? 0, 'feedbackFailed': feedback?.failed ?? 0, 'feedbackRefused': feedback?.refused ?? 0,
             'pushFailed': hub?.pushes?.failed ?? 0, 'pushDropped': hub?.pushes?.dropped ?? 0}));
         await request.response.close();
         return;
