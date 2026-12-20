@@ -30,6 +30,8 @@ class _Sender {
 
 void main() {
   late Relay relay;
+  DateTime? clock;
+  setUp(() => clock = null);
   late List<(String, Uri, Map<String, String>, List<int>)> calls;
   late int pageStatus;
   late Uri base;
@@ -40,7 +42,7 @@ void main() {
     final client = HttpClient();
     try {
       final req = await client.postUrl(base.replace(path: '/feedback'));
-      (headers ?? (by ?? maya).signed(bytes)).forEach(req.headers.set);
+      (headers ?? (by ?? maya).signed(bytes, at: clock?.millisecondsSinceEpoch)).forEach(req.headers.set);
       req.add(bytes);
       final res = await req.close();
       final words = await res.transform(utf8.decoder).join();
@@ -50,11 +52,16 @@ void main() {
     }
   }
 
-  Future<void> start({bool on = true}) async {
+  Future<void> start({bool on = true, String? qa}) async {
     calls = [];
     pageStatus = 200;
     final feedback = Feedback(
-      config: on ? const FeedbackConfig(notionToken: 'ntn_test', dataSource: '41e2ecf7-f3ac-81dd-9d59-000b22859842') : const FeedbackConfig(),
+      now: () => clock ?? DateTime.now(),
+      config: FeedbackConfig.fromEnvironment({
+        if (on) 'GHOST_NOTION_TOKEN': 'ntn_test',
+        if (on) 'GHOST_NOTION_FEEDBACK': '41e2ecf7-f3ac-81dd-9d59-000b22859842',
+        if (qa != null) 'GHOST_FEEDBACK_QA': qa,
+      }, now: clock),
       ownsName: (id, name) => id == maya.id && name == 'maya',
       accountOf: (id) => id == maya.id ? '0x00000000000000000000000000000000000000aa' : null,
       notion: (method, url, headers, body) async {
@@ -141,17 +148,16 @@ void main() {
       expect((await send(body)).$1, 200);
     }
     final (status, answer) = await send(body);
-    if (Feedback.limited) {
-      expect(status, 429);
-      expect(answer['error'], contains('a lot of feedback'));
-    } else {
-      expect(status, 200, reason: 'the limits are off for now');
-    }
+    expect(status, 429);
+    expect(answer['error'], contains('a lot of feedback'));
+    expect(relay.feedback!.refused, 1);
     expect((await send(body, by: sam)).$1, 200, reason: 'another sender is not held');
 
     pageStatus = 400;
     final (bad, said) = await send(body, by: sam);
     expect(bad, 502);
+    expect(relay.feedback!.failed, 1);
+    expect(relay.feedback!.pending, 0);
     expect(said['error'], contains('didn\'t take it'));
     await relay.stop();
 
@@ -160,49 +166,97 @@ void main() {
     expect(calls, isEmpty);
   });
 
-  // Who sent a report is known only once its body is read, so what can be told before is: a stranger can't have the
-  // relay hold megabytes it will throw away.
-  test('nothing is read for a request with no signature, one too big, or too many at once or from one address', () async {
-    await start();
-    // A raw request whose body never finishes arriving: answered at once only if the body is not waited for.
-    Future<int> raw(Map<String, String> headers, {int length = 1000}) async {
-      final s = await Socket.connect('127.0.0.1', base.port);
-      s.write('POST /feedback HTTP/1.1\r\nhost: x\r\ncontent-length: $length\r\n${headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join()}\r\n{');
-      await s.flush();
-      final head = await utf8.decoder.bind(s).first.timeout(const Duration(seconds: 5));
-      s.destroy();
-      return int.parse(head.split(' ')[1]);
+  test('one QA sender has a bounded, expiring quota and production quotas recover', () async {
+    clock = DateTime.utc(2026, 12, 20, 12);
+    await start(qa: '${maya.id},2026-12-20T12:15:00Z');
+    for (final setting in ['${maya.id},2026-12-21T12:01:00Z', '${maya.id},2026-12-20T11:00:00Z',
+        '${maya.id},2026-12-20T12:60:00Z', '${maya.id},never', 'bad']) {
+      final config = FeedbackConfig.fromEnvironment({'GHOST_FEEDBACK_QA': setting}, now: clock);
+      expect(config.qaFor(maya.id, clock!), isFalse);
     }
-
-    expect(await raw(const {}), 401, reason: 'no signature: not read');
-    expect(await raw({'x-ghost-key': 'AAAA', 'x-ghost-sig': 'AAAA', 'x-ghost-time': '${DateTime.now().millisecondsSinceEpoch}'}), 401, reason: 'not a key\'s size');
-    expect(await raw(maya.signed(const []), length: Feedback.most + 1), 413, reason: 'said to be too big');
-    expect(calls, isEmpty);
-
-    // As many bodies as may be read at once, each begun and not finished; one more is told to try again.
-    final open = <Socket>[];
-    for (var i = 0; i < Feedback.bodiesInFlight; i++) {
-      final s = await Socket.connect('127.0.0.1', base.port);
-      s.write('POST /feedback HTTP/1.1\r\nhost: x\r\ncontent-length: 1000\r\n${maya.signed(const []).entries.map((e) => '${e.key}: ${e.value}\r\n').join()}\r\n{');
-      await s.flush();
-      open.add(s);
+    var i = 0;
+    Future<int> submit(_Sender by) async => (await send({'type': 'bug', 'text': 'Test ${i++}'}, by: by)).$1;
+    for (var n = 0; n < Feedback.perIdAnHour; n++) {
+      expect(await submit(sam), 200);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(await raw(maya.signed(const [])), 503);
-    for (final s in open) {
-      s.destroy();
+    expect(await submit(sam), 429);
+    for (var n = 0; n < Feedback.qaPerHour; n++) {
+      expect(await submit(maya), 200);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final body = {'type': 'bug', 'text': 'Crash'};
-    expect((await send(body)).$1, 200, reason: 'the slots were given back');
-
-    // One address, however many keys it signs with: so many bodies an hour.
-    var refused = 0;
-    for (var i = 0; i < Feedback.perAddressAnHour; i++) {
-      if (await raw(_Sender(10 + i).signed(const []), length: 1) == 429) refused++;
-    }
-    expect(refused, Feedback.limited ? Feedback.bodiesInFlight + 2 : 0, reason: 'the bodies read above were this address\'s too');
+    expect(await submit(maya), 429);
+    clock = clock!.add(const Duration(minutes: 15));
+    expect(relay.feedback!.config.qaFor(maya.id, clock!), isFalse);
+    expect(await submit(maya), 429);
+    clock = clock!.add(const Duration(hours: 1));
+    expect(await submit(sam), 200);
+    expect(await submit(maya), 429, reason: 'the daily budget is in force again');
+    clock = clock!.add(const Duration(days: 1));
+    expect(await submit(maya), 200);
   });
+
+  test('the relay-wide budget includes QA and recovers after one day', () async {
+    clock = DateTime.utc(2026, 12, 20, 10);
+    await start(qa: '${maya.id},2026-12-21T06:00:00Z');
+    // Each hour uses 30 address slots, five each for six separate senders.
+    final senders = List.generate(60, (i) => _Sender(i + 10));
+    for (var n = 0; n < Feedback.allADay; n++) {
+      if (n > 0 && n % Feedback.perAddressAnHour == 0) clock = clock!.add(const Duration(hours: 1));
+      expect((await send({'type': 'bug', 'text': 'Report $n'}, by: senders[n ~/ Feedback.perIdAnHour])).$1, 200);
+    }
+    clock = clock!.add(const Duration(hours: 1));
+    expect(relay.feedback!.config.qaFor(maya.id, clock!), isTrue);
+    expect((await send({'type': 'bug', 'text': 'Full'})).$1, 429);
+    expect(calls, hasLength(Feedback.allADay));
+    clock = clock!.add(const Duration(days: 1));
+    expect((await send({'type': 'bug', 'text': 'Next day'})).$1, 200);
+  });
+
+  for (final qa in [false, true]) {
+    // Who sent a report is known only once its body is read, so what can be told before is: a stranger can't have the
+    // relay hold megabytes it will throw away.
+    test('body, concurrency and address limits remain in force (QA: $qa)', () async {
+      final expires = DateTime.now().toUtc().add(const Duration(hours: 1)).toIso8601String().split('.').first;
+      await start(qa: qa ? '${maya.id},${expires}Z' : null);
+      // A raw request whose body never finishes arriving: answered at once only if the body is not waited for.
+      Future<int> raw(Map<String, String> headers, {int length = 1000}) async {
+        final s = await Socket.connect('127.0.0.1', base.port);
+        s.write('POST /feedback HTTP/1.1\r\nhost: x\r\ncontent-length: $length\r\n${headers.entries.map((e) => '${e.key}: ${e.value}\r\n').join()}\r\n{');
+        await s.flush();
+        final head = await utf8.decoder.bind(s).first.timeout(const Duration(seconds: 5));
+        s.destroy();
+        return int.parse(head.split(' ')[1]);
+      }
+
+      expect(await raw(const {}), 401, reason: 'no signature: not read');
+      expect(await raw({'x-ghost-key': 'AAAA', 'x-ghost-sig': 'AAAA', 'x-ghost-time': '${DateTime.now().millisecondsSinceEpoch}'}), 401, reason: 'not a key\'s size');
+      expect(await raw(maya.signed(const []), length: Feedback.most + 1), 413, reason: 'said to be too big');
+      expect(calls, isEmpty);
+
+      // As many bodies as may be read at once, each begun and not finished; one more is told to try again.
+      final open = <Socket>[];
+      for (var i = 0; i < Feedback.bodiesInFlight; i++) {
+        final s = await Socket.connect('127.0.0.1', base.port);
+        s.write('POST /feedback HTTP/1.1\r\nhost: x\r\ncontent-length: 1000\r\n${maya.signed(const []).entries.map((e) => '${e.key}: ${e.value}\r\n').join()}\r\n{');
+        await s.flush();
+        open.add(s);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(await raw(maya.signed(const [])), 503);
+      for (final s in open) {
+        s.destroy();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final body = {'type': 'bug', 'text': 'Crash'};
+      expect((await send(body)).$1, 200, reason: 'the slots were given back');
+
+      // One address, however many keys it signs with: so many bodies an hour.
+      var refused = 0;
+      for (var i = 0; i < Feedback.perAddressAnHour; i++) {
+        if (await raw(_Sender(10 + i).signed(const []), length: 1) == 429) refused++;
+      }
+      expect(refused, Feedback.bodiesInFlight + 2, reason: 'the bodies read above were this address\'s too');
+    });
+  }
 
   test('a screenshot\'s name can\'t add a line to the form sent on', () async {
     await start();

@@ -11,7 +11,8 @@ services:
   relay:
     # The image each release publishes (.github/workflows/relay.yml), for x64 and arm64. Built from this folder instead:
     # `docker build -t ghost-relay ..`, and `image: ghost-relay` here.
-    image: ghcr.io/infamousvague/ghost-relay:latest
+    # Set UPLINK_RELAY_IMAGE in .env to the release image at its version or @sha256 digest.
+    image: ${UPLINK_RELAY_IMAGE:-ghcr.io/infamousvague/ghost-relay:latest}
     restart: unless-stopped
     env_file:
       - path: relay.env

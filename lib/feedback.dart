@@ -26,7 +26,14 @@ import 'sha256.dart';
 /// Something confusing, Praise, Other), Status (New first), Description, Username, Screenshots (files), Platform
 /// (Android, iPhone, Mac, Windows, Linux), Version, Bounty, Reported, ID (GMFB-n).
 class FeedbackConfig {
-  const FeedbackConfig({this.notionToken = '', this.dataSource = ''});
+  const FeedbackConfig({this.notionToken = '', this.dataSource = ''}) : _qa = null;
+  const FeedbackConfig._(this.notionToken, this.dataSource, this._qa);
+  final ({String id, DateTime until})? _qa;
+
+  bool qaFor(String id, DateTime now) {
+    final qa = _qa;
+    return qa != null && id == qa.id && now.isBefore(qa.until) && qa.until.difference(now) <= const Duration(hours: 24);
+  }
 
   /// The Notion integration's secret (`ntn_…`), and the board's data source id (a UUID).
   final String notionToken;
@@ -36,8 +43,17 @@ class FeedbackConfig {
   bool get on => notionToken.isNotEmpty && dataSource.isNotEmpty;
 
   /// `GHOST_NOTION_TOKEN` and `GHOST_NOTION_FEEDBACK`, from the relay's environment file (tool/deploy-relay.mjs --env).
-  factory FeedbackConfig.fromEnvironment(Map<String, String> env) =>
-      FeedbackConfig(notionToken: (env['GHOST_NOTION_TOKEN'] ?? '').trim(), dataSource: (env['GHOST_NOTION_FEEDBACK'] ?? '').trim());
+  factory FeedbackConfig.fromEnvironment(Map<String, String> env, {DateTime? now}) {
+    final setting = env['GHOST_FEEDBACK_QA'] ?? '';
+    final match = RegExp(r'^([0-9a-f]{32}),(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$').firstMatch(setting);
+    final until = DateTime.tryParse(match?[2] ?? '');
+    final start = now ?? DateTime.now();
+    // Dart normalizes out-of-range dates, so require the canonical UTC spelling.
+    final valid = until != null && until.toIso8601String().replaceFirst('.000Z', 'Z') == match?[2] &&
+        until.isAfter(start) && until.difference(start) <= const Duration(hours: 24);
+    return FeedbackConfig._((env['GHOST_NOTION_TOKEN'] ?? '').trim(), (env['GHOST_NOTION_FEEDBACK'] ?? '').trim(),
+        valid ? (id: match![1]!, until: until) : null);
+  }
 }
 
 /// How Notion is spoken to: a method, an address, headers and a body, answered with a status and words. The app's
@@ -75,10 +91,9 @@ class Feedback {
   static const textMost = 5000;
   static const titleMost = 120;
   static const skew = Duration(minutes: 5);
-  /// Whether [perIdAnHour], [perIdADay], [allADay] and [perAddressAnHour] are held to. Off for now (Matt, 2026-12-03:
-  /// "for now, remove the limit on feedback requests i have a QA engineer (@tintin) who is getting rate limited"); true
-  /// puts them back. A signature, a body's size and how many are read at once are checked either way.
-  static const limited = false;
+  // Only the verified QA install gets a temporary larger sender budget.
+  // It still shares the address, body, concurrency and service budgets.
+  static const qaPerHour = 20, qaPerDay = 80;
   static const perIdAnHour = 5;
   static const perIdADay = 20;
   static const allADay = 300;
@@ -107,6 +122,10 @@ class Feedback {
   // Bodies being read now, and how many each address had read in which hour (at most [_addressesMost] addresses, the
   // longest unseen forgotten first).
   int _reading = 0;
+  int _pending = 0, _failed = 0, _refused = 0;
+  int get pending => _pending;
+  int get failed => _failed;
+  int get refused => _refused;
   final Map<String, (int, int)> _byAddress = {};
   static const _addressesMost = 10000;
 
@@ -138,6 +157,7 @@ class Feedback {
   /// Takes a request for `/feedback`.
   Future<void> handle(HttpRequest r) async {
     Future<void> answer(int status, Map<String, Object?> body) async {
+      if (status == HttpStatus.tooManyRequests) _refused++;
       r.response
         ..statusCode = status
         ..headers.contentType = ContentType.json
@@ -162,7 +182,7 @@ class Feedback {
     const tooBig = {'error': 'That\'s too big to send. Try fewer or smaller screenshots.'};
     if (r.contentLength > most) return unread(HttpStatus.requestEntityTooLarge, tooBig);
     if (!_looksSigned(r)) return unread(HttpStatus.unauthorized, {'error': 'The app\'s signature didn\'t check out. Make sure your clock is right, then try again.'});
-    if (limited && !_mayRead(Files.addressOf(r), _now().millisecondsSinceEpoch)) return unread(HttpStatus.tooManyRequests, {'error': 'That\'s a lot of feedback at once. Thank you! Try again in a while.'});
+    if (!_mayRead(Files.addressOf(r), _now().millisecondsSinceEpoch)) return unread(HttpStatus.tooManyRequests, {'error': 'That\'s a lot of feedback at once. Thank you! Try again in a while.'});
     if (_reading >= bodiesInFlight) return unread(HttpStatus.serviceUnavailable, {'error': 'A lot of feedback is arriving just now. Try again in a moment.'});
     // Into a BytesBuilder (never a List<int>, at 8 bytes a byte).
     final Uint8List bytes;
@@ -199,7 +219,9 @@ class Feedback {
     final mine = _byId[id] ??= [];
     mine.removeWhere((t) => now.difference(t) > const Duration(days: 1));
     _all.removeWhere((t) => now.difference(t) > const Duration(days: 1));
-    if (limited && (mine.where((t) => now.difference(t) <= const Duration(hours: 1)).length >= perIdAnHour || mine.length >= perIdADay || _all.length >= allADay)) {
+    final qa = config.qaFor(id, now);
+    if (mine.where((t) => now.difference(t) <= const Duration(hours: 1)).length >= (qa ? qaPerHour : perIdAnHour) ||
+        mine.length >= (qa ? qaPerDay : perIdADay) || _all.length >= allADay) {
       return answer(HttpStatus.tooManyRequests, {'error': 'That\'s a lot of feedback at once. Thank you! Try again in a while.'});
     }
     final Map<String, dynamic> j;
@@ -215,6 +237,7 @@ class Feedback {
     final named = report.username;
     final username = named == null ? '' : (ownsName(id, named) ? '@$named' : '@$named (not verified)');
     final String ticket;
+    _pending++;
     try {
       // Who sent it, by what stays theirs when the name changes (Matt, 2026-11-20: "tie users names to their accounts ...
       // so that we can give out bug bounties properly"): the install's id, which the admin page gives souls to, and its
@@ -223,13 +246,17 @@ class Feedback {
       final reporter = named == null ? '' : 'Reporter: $username · Uplink id $id${account == null ? '' : ' · account $account'}';
       ticket = await file(report, username: username, reporter: reporter);
     } on _NotionError catch (e) {
-      stderr.writeln('${now.toIso8601String()} feedback not filed: Notion said ${e.status} ${e.words.length > 300 ? e.words.substring(0, 300) : e.words}');
+      _failed++;
+      stderr.writeln('${now.toIso8601String()} feedback not filed: HTTP ${e.status}');
       return answer(HttpStatus.badGateway, {'error': 'The feedback board didn\'t take it just now. Try again in a while.'});
-    } catch (e) {
-      stderr.writeln('${now.toIso8601String()} feedback not filed: $e');
+    } catch (_) {
+      _failed++;
+      stderr.writeln('${now.toIso8601String()} feedback delivery failed');
       return answer(HttpStatus.badGateway, {'error': 'The feedback board couldn\'t be reached. Try again in a while.'});
+    } finally {
+      _pending--;
     }
-    if (verbose) stdout.writeln('${now.toIso8601String()} feedback filed: $ticket');
+    if (verbose) stdout.writeln('${now.toIso8601String()} feedback filed');
     return answer(HttpStatus.ok, {'ok': true, 'id': ticket});
   }
 
