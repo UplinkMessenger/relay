@@ -39,6 +39,11 @@ class FrameGuard {
   final int most;
   final int first;
 
+  /// Only a negotiated storage link needs larger text messages for base64
+  /// chunks. Preserve the hello and binary limits, including continuations.
+  int? chunkTextMost;
+  bool _text = false;
+
   /// The most frames one message may come in. Each piece Dart holds is a small object of its own, so a message in a
   /// million one-byte pieces costs far more than its length; no app sends one in more than a few.
   final int framesAMessage;
@@ -61,7 +66,7 @@ class FrameGuard {
   int _messages = 0, _message = 0, _frames = 0;
 
   /// The longest the message being read may be: [first] for the first, [most] after.
-  int get _ceiling => _messages <= 1 ? first : most;
+  int get _ceiling => _messages <= 1 ? first : _text ? (chunkTextMost ?? most) : most;
 
   /// A ping or pong with something in it that came between the pieces of a message is held back until that message's
   /// last piece has gone ([pass]): Dart's own parser keeps the pieces of a message where it reads a control frame's
@@ -161,6 +166,7 @@ class FrameGuard {
           if (++_frames > framesAMessage) return _fail('a message in too many pieces');
         } else if (op == 1 || op == 2) {
           if (_inMessage) return _fail('a message begun inside another');
+          _text = op == 1;
           _inMessage = true;
           _messages++;
           _message = 0;
@@ -665,6 +671,9 @@ class WireHold {
 /// connection what it keeps only as fast as that connection takes it.
 final Expando<WireHold> wireHoldOf = Expando('wireHoldOf');
 
+/// Federation can enable chunk-sized text on an authenticated storage link.
+final Expando<FrameGuard> frameGuardOf = Expando('frameGuardOf');
+
 /// A socket whose every incoming byte passes a [FrameGuard] before anything else reads it; one past the guard's limit
 /// destroys the socket, and what reads it is told it is done. What it holds counts against [budget] ([WireBudget]):
 /// the part of a message that has come in, and everything written to it until the socket has taken it (nothing is
@@ -899,6 +908,7 @@ Future<WebSocket?> upgradeGuarded(HttpRequest request, {required int most, int f
   final guarded = GuardedSocket(socket, FrameGuard(most: most, first: first), budget: budget, place: place);
   final ws = WebSocket.fromUpgradedSocket(guarded, serverSide: true, compression: CompressionOptions.compressionOff);
   wireHoldOf[ws] = guarded.hold;
+  frameGuardOf[ws] = guarded.guard;
   return ws;
 }
 
@@ -983,6 +993,7 @@ Future<WebSocket> dialGuarded(Socket socket, Uri url, {required int most, int fi
     final guarded = GuardedSocket(socket, FrameGuard(most: most, first: first), incoming: rest.stream, budget: budget);
     final ws = WebSocket.fromUpgradedSocket(guarded, serverSide: false, compression: CompressionOptions.compressionOff);
     wireHoldOf[ws] = guarded.hold;
+    frameGuardOf[ws] = guarded.guard;
     return ws;
   } catch (_) {
     await sub.cancel();

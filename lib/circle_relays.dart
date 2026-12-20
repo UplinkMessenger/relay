@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -216,7 +217,7 @@ class CircleStore {
   /// Bytes of chunks kept, in all and for [key].
   int get used {
     _load();
-    return _used;
+    return _used + _reservedBytes;
   }
 
   int chunksOf(String key) {
@@ -237,26 +238,40 @@ class CircleStore {
 
   File _file(String room, String hash) => File('${dir.path}/$room/$hash');
 
-  /// Counts what is on the disk; once, before the first frame is answered.
-  void _load() {
-    if (_loaded) return;
-    _loaded = true;
-    if (!dir.existsSync()) return;
-    for (final d in dir.listSync().whereType<Directory>()) {
+  static Map<String, int> _scan(String path) {
+    final dir = Directory(path);
+    final counts = <String, int>{};
+    if (!dir.existsSync()) return counts;
+    for (final d in dir.listSync(followLinks: false).whereType<Directory>()) {
       final room = d.uri.pathSegments.where((s) => s.isNotEmpty).last;
       if (!_isKey(room)) continue;
-      for (final f in d.listSync().whereType<File>()) {
+      for (final f in d.listSync(followLinks: false).whereType<File>()) {
         final name = f.uri.pathSegments.last;
         if (!_hex64.hasMatch(name)) {
-          // A chunk cut short by a stop in the middle of writing it.
           if (name.endsWith('.part')) f.deleteSync();
           continue;
         }
-        final n = f.lengthSync();
-        _byRoom[room] = (_byRoom[room] ?? 0) + n;
-        _used += n;
+        counts[room] = (counts[room] ?? 0) + f.lengthSync();
       }
     }
+    return counts;
+  }
+
+  void _install(Map<String, int> counts) {
+    if (_loaded) return;
+    _byRoom.addAll(counts);
+    _used = counts.values.fold(0, (sum, n) => sum + n);
+    _loaded = true;
+  }
+
+  static Future<Map<String, int>> _scanAside(String path) => Isolate.run(() => _scan(path));
+  Future<void>? _preparing;
+  Future<void> prepare() => _preparing ??= _scanAside(dir.path).then(_install).whenComplete(() => _preparing = null);
+
+  void _load() {
+    if (_loaded) return;
+    if (_preparing != null) throw StateError('Still counting stored chunks');
+    _install(_scan(dir.path));
   }
 
   /// The shares there are now: each circle with a live grant, and the public where the relay is shared.
@@ -387,7 +402,7 @@ class CircleStore {
     final d = Directory('${dir.path}/$room');
     try {
       if (d.existsSync()) d.deleteSync(recursive: true);
-    } catch (_) {}
+    } catch (_) { return; }
     _used -= chunksOf(room);
     _byRoom.remove(room);
     _wanted.remove(room);
@@ -398,6 +413,91 @@ class CircleStore {
   ChunkRoom roomOf(String key) {
     if (!_isKey(key) || !keys.contains(key)) return const ChunkRoom(ChunkStatus.full);
     return ChunkRoom(ChunkStatus.ok, left: left(key), share: shareOf(key), over: overOf(key));
+  }
+
+  int _reservedBytes = 0;
+  final _jobs = <(String, String), Future<Map<String, Object?>?>>{};
+  Future<void> drain() async {
+    while (_jobs.isNotEmpty) {
+      await Future.wait(_jobs.values.toList());
+    }
+  }
+
+  static Future<String> _readChunk(String path) => Isolate.run(() => base64Encode(File(path).readAsBytesSync()));
+  static Future<bool> _storedChunk(String path, int length, String hash) => Isolate.run(() {
+    final f = File(path);
+    return f.lengthSync() == length && hexOf(sha256(f.readAsBytesSync())) == hash;
+  });
+
+  static Future<bool> _stageChunk(String path, String payload, int length, String hash) => Isolate.run(() {
+    final bytes = base64Decode(payload);
+    if (bytes.length != length || hexOf(sha256(bytes)) != hash) return false;
+    final part = File(path);
+    part.parent.createSync(recursive: true);
+    part.writeAsBytesSync(bytes, flush: true);
+    return true;
+  });
+
+  /// Only a bounded number of 1 MiB chunks can be staged. No work queues
+  /// behind a busy disk. The official relay retains its origin on refusal.
+  Future<Map<String, Object?>?> answerAsync(Map frame, {required bool Function() live}) async {
+    final t = frame['t'];
+    if (t != 'chunk-put' && t != 'chunk-get' && t != 'chunk-del') return answer(frame);
+    final room = frame['room'], hash = frame['hash'];
+    Map<String, Object?> reply(String status, [String? data]) =>
+        {'t': 'chunk-ans', 'id': frame['id'], 'a': status, 'bytes': ?data};
+    if (room is! String || hash is! String || !_isKey(room) || !_hex64.hasMatch(hash) || !keys.contains(room)) return reply(t == 'chunk-put' ? 'full' : 'gone');
+    final key = (room, hash);
+    final busy = _jobs[key];
+    if (busy != null || _jobs.length >= 4) return reply('full');
+    if (t == 'chunk-del') return answer(frame);
+    _load();
+    final file = _file(room, hash);
+    bool current() => live() && keys.contains(room);
+    Future<Map<String, Object?>?> run() async {
+      try {
+        if (t == 'chunk-get') {
+          final encoded = await _readChunk(file.path);
+          return current() ? reply('ok', encoded) : reply('gone');
+        }
+        final data = frame['bytes'];
+        if (data is! String || data.isEmpty || data.length > 1398104 || data.length % 4 != 0) return reply('full');
+        final n = (data.length ~/ 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+        if (n < 1 || n > 1 << 20) return reply('full');
+        if (file.existsSync()) {
+          // The origin may be discarded on success. Verify any older copy first.
+          final valid = await _storedChunk(file.path, n, hash);
+          return reply(valid && current() && file.existsSync() ? 'ok' : 'full');
+        }
+        if (!_fits(room, n)) return reply('full');
+        _reservedBytes += n;
+        final part = File('${file.path}.part');
+        try {
+          if (!await _stageChunk(part.path, data, n, hash)) return reply('full');
+        } finally {
+          _reservedBytes -= n;
+        }
+        if (!current() || !_fits(room, n)) return reply('full');
+        part.renameSync(file.path);
+        _byRoom[room] = chunksOf(room) + n;
+        _used += n;
+        return reply('ok');
+      } catch (_) {
+        return reply(t == 'chunk-get' ? 'gone' : 'full');
+      } finally {
+        if (t == 'chunk-put') {
+          try {
+            final part = File('${file.path}.part');
+            if (part.existsSync()) part.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
+    try {
+      return await (_jobs[key] = run());
+    } finally {
+      _jobs.remove(key);
+    }
   }
 
   /// The answer to a frame the link brought from an official relay (stage 3 hands it every frame of
@@ -543,8 +643,12 @@ class CircleCopies {
       return;
     }
     if (claim is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(claim)) return;
-    if (!inRooms.any((k) => roomHashOf(_bare(k)) == claim)) return;
-    if (link.relaysFor(claim).isEmpty) return;
+    // A volunteer can arrive after everyone has opened the chat. Remember
+    // membership verified on this connection even before the first grant.
+    // kept() still resolves only live grants for each new message.
+    final parent = inRooms.where((k) => roomHashOf(_bare(k)) == claim).firstOrNull;
+    if (parent == null) return;
+    _note(parent, claim);
     _note(key, claim);
   }
 

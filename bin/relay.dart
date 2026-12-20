@@ -214,6 +214,7 @@ Future<void> _main(List<String> args) async {
       keepGranted: keepHeld ? hub.keepGranted : null,
       diskOk: () => !hub.persistenceDegraded,
     );
+    await federation.circleStore!.prepare();
   }
   // The app in a browser (web_app.dart): the folder `flutter build web` made, where one is named (--web, or
   // GHOST_WEB_DIR); without it there is no /app/. The page and the hub are then one address, as a browser needs.

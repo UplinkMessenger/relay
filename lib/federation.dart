@@ -735,6 +735,7 @@ class Federation {
     _forwardTimer?.cancel();
     if (on && !_forwardCorrupt) await _forwardLog?.close(standing: _forwardRows.length, all: () => _forwardRows);
     if (on) await homes.close();
+    await circleStore?.drain();
     _closeLinksOnStop();
   }
 
@@ -833,15 +834,19 @@ class Federation {
     }
     if (!_carriesHops(link)) return;
     switch (m['t']) {
+      case 'grant-status' when link.outbound && link.circleStays:
+        _heardGrantStatus(link, m['rooms']);
       case 'grants' when link.circle:
         // Counted: each frame may hold [CircleLimits.grantsEach] grants, an admin's costing a signature for every
         // admin its list names, and nothing held them to any number (audit of 2026-12-11, M3). A circle relay says
         // its grants again when its file changes, looked at every ten seconds, and when one is withdrawn.
         if (!link.grantsSaid.take(_now(), const Duration(minutes: 1), grantsAMinute)) return;
         link.used = _now();
+        final revision = ++link.grantRevision;
         final shown = m['grants'];
         final card = m['keeper'];
         unawaited(_ownersOf(_grantRooms(link.id, shown)).then((owners) {
+          if (revision != link.grantRevision) return;
           if (link.socket.isOpen && _links.contains(link)) _setGrants(link, _goodGrants(link.id, shown, owners, other: link));
           if (card is Map && link.grants.isNotEmpty && _links.contains(link)) onKeeper?.call(link.id, card);
         }));
@@ -864,8 +869,14 @@ class Federation {
       case final String t when link.outbound && link.circleStays && ChunkFrames.asked.contains(t):
         link.used = _now();
         final id = m['id'];
-        final answer = circleStore?.answer(m) ?? (id is int ? <String, Object?>{'t': 'chunk-ans', 'id': id, 'a': 'full', 'left': 0} : null);
-        if (answer != null) _tell(link, answer);
+        bool live() => !_stopped && link.socket.isOpen && _links.contains(link);
+        unawaited(() async {
+          Map<String, Object?>? answer;
+          try {
+            answer = await circleStore?.answerAsync(m, live: live);
+          } catch (_) {}
+          if (id is int && live()) _tell(link, answer ?? {'t': 'chunk-ans', 'id': id, 'a': 'full', 'left': 0});
+        }());
       case 'hop-open':
         _hopOpened(link, m);
       case 'hop-close':
@@ -1057,11 +1068,29 @@ class Federation {
     return out;
   }
 
+  // Only live, authenticated outbound links can report status. This is
+  // advisory and never authorizes a room or removes data on its own.
+  void _heardGrantStatus(_Link link, Object? rooms) {
+    if (rooms is! List || rooms.length > config.circleLimits.grantsEach) return;
+    final advertised = ownGrantRooms;
+    link.confirmed = rooms.whereType<String>().where(advertised.contains).toSet();
+  }
+
+  Set<String>? get acceptedGrantRooms {
+    final current = ownGrantRooms;
+    final links = _links.where((l) => l.outbound && l.circleStays && l.socket.isOpen && l.confirmed != null);
+    if (links.isEmpty) return null;
+    return {for (final link in links) ...link.confirmed!.where(current.contains)};
+  }
+
   /// [link]'s grants are now [grants]: kept, or, where none is left, the link dropped.
   void _setGrants(_Link link, Map<String, CircleGrant> grants) {
     link.grants
       ..clear()
       ..addAll(grants);
+    if (link.wantsGrantStatus && _links.contains(link)) {
+      _tell(link, {'t': 'grant-status', 'rooms': grants.keys.toList()});
+    }
     if (grants.isEmpty) {
       _say('circle relay ${link.id.substring(0, 6)} has no good grant left: link dropped');
       link.socket.close(4403, 'no grant');
@@ -1161,12 +1190,18 @@ class Federation {
 
   /// The grants that go in a hello: as many as leave it well inside the first message a hub takes (16 KB); the rest
   /// follow once linked ([_lookAtGrants] sends them all).
+  int _grantCursor = 0;
   List<Map<String, Object?>> _helloGrants() {
     final out = <Map<String, Object?>>[];
     var size = 0;
-    for (final g in _ownGrants) {
-      final n = jsonEncode(g).length + 1;
-      if (size + n > 12 << 10) break;
+    final grants = _ownGrants;
+    for (var i = 0; i < grants.length; i++) {
+      final g = grants[(_grantCursor + i) % grants.length];
+      final n = utf8.encode(jsonEncode(g)).length + 1;
+      if (size + n > 12 << 10) {
+        _grantCursor = (_grantCursor + (i == 0 ? 1 : i)) % grants.length;
+        break;
+      }
       out.add(g);
       size += n;
     }
@@ -2788,7 +2823,7 @@ class Federation {
       // Sharing with everyone: asked of every relay it stays or keeps linked to (the official relays).
       final public = _sharesPublic && (url == config.via || config.keep.contains(url));
       try {
-        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (grants != null) 'keeper': ?_grantsFile?.keeper, if (public) 'public': true}));
+        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (grants != null) 'grantStatus': 1, if (grants != null) 'keeper': ?_grantsFile?.keeper, if (public) 'public': true}));
       } catch (_) {}
       return;
     }
@@ -2809,6 +2844,7 @@ class Federation {
     // 2026-12-11, M8). The same for what it says of sharing with everyone.
     final askedOf = url == config.via || config.keep.contains(url);
     final made = hello.link = _Link(hello.socket, hello.id!, hello.key!, url, _now(), outbound: true, isVia: url == config.via)..circleStays = askedOf && config.publicHub.isEmpty && _circle && m['stay'] == true && m['standing'] == 'circle';
+    if (made.circleStays) _heardGrantStatus(made, m['acceptedGrants']);
     if (_sharesPublic && askedOf) _heardPublic(made, m);
     _links.add(made);
     // Grants that did not fit in the hello follow it.
@@ -2850,6 +2886,12 @@ class Federation {
 
   /// A link is made: whatever waits for its relay goes.
   void _linked(_Link link) {
+    // A sealed 1 MiB chunk encoded as JSON exceeds the app's wire limit.
+    // Enable it at both ends only after the signed storage handshake.
+    final socket = link.socket;
+    if (socket is ChunkSocket && (_circleLink(link) || _publicLink(link))) {
+      socket.allowChunks(publicFrameMost);
+    }
     // The moves of the last month, so a relay that was down meanwhile retires those ids too.
     for (final e in _moves?.since(movesSaidBack) ?? const <MoveEntry>[]) {
       if (_strangerMoves.contains(e.o)) continue;
@@ -3021,9 +3063,10 @@ class Federation {
     // shares too is told it stands as a circle relay, and what its sharing is in the answer's other fields.
     final pub = url == null && hello['public'] == true && config.public.on ? publicBook.hello(theirs, end.from) : null;
     try {
-      socket.add(jsonEncode({'ok': true, 'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sign), if (standing) 'stay': true, if (circle) 'standing': 'circle' else if (pub != null && pub.admitted) 'standing': 'public', ...?pub?.answer}));
+      socket.add(jsonEncode({'ok': true, 'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sign), if (standing) 'stay': true, if (circle && hello['grantStatus'] == 1) 'acceptedGrants': grants.keys.toList(), if (circle) 'standing': 'circle' else if (pub != null && pub.admitted) 'standing': 'public', ...?pub?.answer}));
     } catch (_) {}
     final link = _Link(socket, theirs, k, url, _now(), outbound: false, standing: standing, circle: circle)
+      ..wantsGrantStatus = circle && hello['grantStatus'] == 1
       ..wantsStay = url == null && stay
       ..public = pub?.watched ?? false;
     if (circle) {
@@ -3694,6 +3737,9 @@ class _Link implements HopWire, RoomWire {
 
   /// On the circle relay: the relay it dialled said it stays as one (`"standing": "circle"`).
   bool circleStays = false;
+  bool wantsGrantStatus = false;
+  int grantRevision = 0;
+  Set<String>? confirmed;
 
   /// It dialled with no address and asked to stay (whether or not it may): requests from its managers go over it.
   bool wantsStay = false;

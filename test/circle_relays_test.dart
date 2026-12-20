@@ -35,7 +35,7 @@ class MemLink {
       final store = stores[relay];
       if (store == null || down.contains(relay)) return null;
       // As the link carries it: JSON both ways.
-      final there = store.answer(jsonDecode(jsonEncode(f)) as Map);
+      final there = await store.answerAsync(jsonDecode(jsonEncode(f)) as Map, live: () => !down.contains(relay));
       return there == null ? null : jsonDecode(jsonEncode(there)) as Map;
     },
   );
@@ -103,10 +103,10 @@ void main() {
   final rnd = Random(5);
   List<int> bytes(int n) => [for (var i = 0; i < n; i++) rnd.nextInt(256)];
 
-  Future<void> boot({int spaceQuota = 2 * mb, bool linked = true}) async {
+  Future<void> boot({int spaceQuota = 2 * mb, int total = 1000 * mb, bool linked = true}) async {
     files = Files(
       dir: Directory('${dir.path}/files'),
-      config: FilesConfig(spaceQuota: spaceQuota, maxFile: 100 * mb, total: 1000 * mb, roomy: const {}),
+      config: FilesConfig(spaceQuota: spaceQuota, maxFile: 100 * mb, total: total, roomy: const {}),
       circles: linked ? mem.link : null,
     );
     relay = Relay(files: files);
@@ -238,7 +238,38 @@ void main() {
     await upload(bytes(1000));
     final after = <PlacedChunk>[];
     files.eachPlacedChunk(after.add);
-    expect(after.where((c) => c.bytes == 1000).single.relays, ['cal']);
+    expect(after.where((c) => c.bytes == 1000).single.relays, ['cal', ''], reason: 'one eligible volunteer plus the origin');
+  });
+
+  test('one volunteer going offline preserves reads, ranges and accounting across an origin restart', () async {
+    final ana = mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await boot();
+    await open();
+    final data = bytes(Files.chunkBytes + 128);
+    final baseline = files.used;
+    final id = await upload(data);
+    expect(ana.used, data.length);
+    expect(files.used, baseline + data.length, reason: 'the fallback still occupies disk');
+    expect(files.underReplicated, 0);
+    mem.sent.clear();
+    expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+    expect(mem.sent.where((m) => m['t'] == 'chunk-get'), hasLength(2), reason: 'prefer the volunteer while available');
+    mem.down.add('ana');
+    final path = '/files/$space/blobs/$id';
+    expect((await call('GET', path)).bytes, data);
+    await relay.stop();
+    await boot();
+    expect(files.used, baseline + data.length);
+    final start = Files.chunkBytes - 12;
+    final partial = await call('GET', path, headers: {'range': 'bytes=$start-'});
+    expect(partial.status, HttpStatus.partialContent);
+    expect(partial.bytes, data.sublist(start));
+    mem.down.clear();
+    expect((await call('DELETE', path, as: owner)).status, HttpStatus.ok);
+    await files.settled();
+    expect(ana.used, 0);
+    expect(files.used, baseline);
+    expect(Directory('${dir.path}/files/$space/chunks').listSync(), isEmpty);
   });
 
   test('a relay gone, each chunk is read from the other; both gone, 503', () async {
@@ -259,6 +290,89 @@ void main() {
     final none = await call('GET', '/files/$space/blobs/$id');
     expect(none.status, HttpStatus.serviceUnavailable);
     expect(none.json['err'], contains('none of them can be reached'));
+  });
+
+  Future<String> legacyUpload(List<int> data) async {
+    mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    mem.relay('ben', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await boot();
+    await open();
+    final id = await upload(data);
+    await relay.stop();
+    final meta = File('${dir.path}/files/$space/meta.json');
+    final saved = jsonDecode(meta.readAsStringSync()) as Map;
+    saved['blobs'].single['pl'].single['r'] = ['ana'];
+    meta.writeAsStringSync(jsonEncode(saved), flush: true);
+    mem.down.addAll(['ana', 'ben']);
+    return id;
+  }
+
+  test('a legacy single-holder manifest repairs on a new grant and survives the first host going offline', () async {
+    final data = bytes(1024);
+    final id = await legacyUpload(data);
+    await boot();
+    await files.settled();
+    expect(files.underReplicated, 1);
+    expect((await call('GET', '/files/$space/blobs/$id')).status, HttpStatus.serviceUnavailable);
+    final cal = mem.relay('cal', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await files.rebalance();
+    expect(cal.used, 0);
+    mem.down.remove('ana');
+    await files.rebalance();
+    expect(cal.used, data.length);
+    expect(files.used, 0, reason: 'prefer another volunteer with space');
+    expect(files.underReplicated, 0);
+    mem.down.add('ana');
+    await relay.stop();
+    await boot();
+    expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+  });
+
+  test('a lone returning volunteer can seed a durable fallback within the origin budget', () async {
+    final data = bytes(4096);
+    final id = await legacyUpload(data);
+    mem.down.remove('ana');
+    await boot(total: data.length - 1);
+    await files.settled();
+    expect(files.underReplicated, 1);
+    expect(files.used, 0);
+    await relay.stop();
+    await boot(total: data.length);
+    await files.settled();
+    expect(files.underReplicated, 0);
+    expect(files.used, data.length);
+    mem.down.add('ana');
+    await relay.stop();
+    await boot();
+    expect(files.used, data.length);
+    expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+    expect((await call('DELETE', '/files/$space/blobs/$id', as: owner)).status, HttpStatus.ok);
+    await files.settled();
+    expect(files.used, 0);
+  });
+
+  test('a host reserves a pending chunk and rechecks the grant before publishing', () async {
+    final data = bytes(1024);
+    var granted = true;
+    final store = CircleStore(dir: Directory('${dir.path}/host'), disk: () => 1024, circles: () => granted ? [circle] : []);
+    await store.prepare();
+    final chunk = ChunkFrames.put(circle, hexOf(sha256(data)), data);
+    final pending = store.answerAsync(chunk, live: () => true);
+    expect(store.used, 1024);
+    expect(store.free, 0);
+    granted = false;
+    expect((await pending)?['a'], 'full');
+    expect(store.used, 0);
+    expect(store.byRoom, isEmpty);
+    expect(store.dir.listSync(recursive: true).whereType<File>(), isEmpty);
+    granted = true;
+    expect((await store.answerAsync(chunk, live: () => true))?['a'], 'ok');
+    expect(store.used, 1024);
+    expect((await store.answerAsync(chunk, live: () => true))?['a'], 'ok');
+    final saved = store.dir.listSync(recursive: true).whereType<File>().single;
+    saved.writeAsBytesSync(List.filled(1024, 0));
+    expect((await store.answerAsync(chunk, live: () => true))?['a'], 'full');
+    expect(store.used, 1024);
   });
 
   test('a chunk is checked against its hash on the way back', () async {
@@ -308,7 +422,43 @@ void main() {
     final id = await upload(data);
     expect(local(id).existsSync(), isTrue);
     expect(ana.used, 0, reason: 'the first chunk taken back');
+    expect(Directory('${dir.path}/files/$space/chunks').listSync(), isEmpty);
     expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+  });
+
+  test('a failed local fallback keeps the original and releases the volunteer copy', () async {
+    final ana = mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await boot();
+    await open();
+    File('${dir.path}/files/$space/chunks').createSync();
+    final before = files.used;
+    final data = bytes(4096);
+    final id = await upload(data);
+    expect(local(id).existsSync(), isTrue);
+    expect(mem.sent.any((m) => m['t'] == 'chunk-put'), isTrue);
+    expect(ana.used, 0);
+    expect(files.used, before + data.length);
+    expect(files.placedChunks, 0);
+    expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
+  });
+
+  test('deleting an identical placement after restart preserves the other blob', () async {
+    final ana = mem.relay('ana', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    mem.relay('ben', dir, room: circle, owner: owner.id, disk: 10 * mb);
+    await boot();
+    await open();
+    final data = bytes(1024);
+    final first = await upload(data);
+    final second = await upload(data);
+    await relay.stop();
+    await boot();
+    expect((await call('DELETE', '/files/$space/blobs/$first', as: owner)).status, HttpStatus.ok);
+    await files.settled();
+    expect(ana.used, data.length);
+    expect((await call('GET', '/files/$space/blobs/$second')).bytes, data);
+    expect((await call('DELETE', '/files/$space/blobs/$second', as: owner)).status, HttpStatus.ok);
+    await files.settled();
+    expect(ana.used, 0);
   });
 
   test('delete: a placed file\'s chunks are let go on every relay, and the space\'s room comes back', () async {
@@ -440,8 +590,9 @@ void main() {
       expect(ana.chunksOf(a), Files.chunkBytes);
       expect(ana.put(b, h(c), c), ChunkStatus.ok);
       expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
-      // The two moved back are read here with Ana gone; the one left on her is not.
+      // The origin covers every chunk, including the one still on Ana.
       mem.down.add('ana');
+      expect((await call('GET', '/files/$space/blobs/$id')).bytes, data);
       final here = await call('GET', '/files/$space/blobs/$id', headers: {'range': 'bytes=0-${2 * Files.chunkBytes - 1}'});
       expect(here.bytes, data.sublist(0, 2 * Files.chunkBytes));
       // Deleting it lets go of the copies here too.
@@ -544,12 +695,15 @@ void main() {
       final kim = Install(), out = Install();
       await kim.signInTo(official);
       await out.signInTo(official);
+      // The grant becomes usable only after both rooms have opened.
+      mem.down.add('ana');
       // Claimed from outside the circle's room: not taken.
       out.say({'join': other, 'token': token, 'circle': circle});
       kim.say({'join': circleRoom, 'token': token});
       await pumpEventQueue();
       kim.say({'join': spaceRoom, 'token': token, 'circle': circle});
       await pumpEventQueue();
+      mem.down.remove('ana');
       kim.socket.add(roomFrame(Hub.toRoomKept, spaceRoom, [1]));
       out.socket.add(roomFrame(Hub.toRoomKept, other, [2]));
       await pumpEventQueue();

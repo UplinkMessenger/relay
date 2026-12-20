@@ -1303,7 +1303,9 @@ class Hub {
   bool keepGranted(String grant, String key, String token, Uint8List frame, DateTime at) {
     final grants = _grantsNow;
     if (!grants.contains(grant) || !_hex(grant,64) || _store == null || persistenceDegraded) return false;
-    if (copiedBytes(grant) + frame.length > roomKeepBytes ~/ grants.length) return false;
+    final confirmed = federation?.acceptedGrantRooms;
+    final count = grants.where((g) => _hex(g, 64) && (confirmed == null || confirmed.contains(g) || g == grant)).length;
+    if (copiedBytes(grant) + frame.length > roomKeepBytes ~/ count) return false;
     final room = key.startsWith('ro:') ? key.substring(3) : key;
     if (frame.length < 34 || hexOf(frame.sublist(1,17)) != room) return false;
     return keepCopy(key, token, frame, at, grant: grant);
@@ -3048,12 +3050,21 @@ abstract class HubSocket {
   Future<void> close([int? code, String? reason]);
 }
 
+/// WebSocket transports can take larger text once both ends have agreed
+/// to exchange file chunks. Other transports keep their own limits.
+abstract interface class ChunkSocket implements HubSocket {
+  void allowChunks(int textLimit);
+}
+
 /// A WebSocket as the hub holds it ([Hub.accept]).
-class _WebSocketHubSocket implements HubSocket {
+class _WebSocketHubSocket implements ChunkSocket {
   _WebSocketHubSocket(this._ws) : _share = wireHoldOf[_ws] {
     _ws.done.then((_) => _letGo(), onError: (_) => _letGo());
   }
   final WebSocket _ws;
+
+  @override
+  void allowChunks(int textLimit) => frameGuardOf[_ws]?.chunkTextMost = textLimit;
 
   /// Its share of the relay's budget (ws_door.dart): what waits to go out to it.
   final WireHold? _share;
