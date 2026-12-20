@@ -1,11 +1,8 @@
-# The relay's own tests, on every push and pull request (audit of 2026-12-11, L30: the repository ran none of them
-# itself). The few that read the app's repository beside this one skip there, saying so.
-#
-# The actions are named by commit, so a tag moved later can't change what runs here; the comment says which tag it was.
-name: Tests
+name: Relay
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -27,10 +24,28 @@ jobs:
           ref: 5e9c1c127eaf8dba8a112cea8fa906b8461debbd
           path: packages/uplink_plugin_kit
           persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: UplinkMessenger/Uplink
+          ref: 4e7cd1f3eba072c0070157e6fce09c2e270ea9eb
+          path: fixtures
+          sparse-checkout: test/fixtures/packs
+          persist-credentials: false
+      - name: Include the app's marketplace parity fixtures
+        run: |
+          test -s fixtures/test/fixtures/packs/bills.uplinkplugin
+          ln -s "$GITHUB_WORKSPACE/fixtures/test" test
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
           sdk: 3.11.6
       - run: dart pub get
         working-directory: relay
+      - run: dart analyze lib bin test
+        working-directory: relay
       - run: dart test -j 2 --timeout 4x
         working-directory: relay
+      - name: Exercise local-date boundaries outside UTC
+        working-directory: relay
+        env:
+          TZ: Europe/Rome
+        run: dart test test/stardust_locks_test.dart test/handles_utc_date_test.dart
