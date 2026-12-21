@@ -1,4 +1,4 @@
-[![Uplink Relay · View the latest CI results](https://raw.githubusercontent.com/UplinkMessenger/Uplink/project-status/relay.svg)](https://uplinkmessenger.com/tests/?repo=relay)
+[![Uplink Relay · View the latest CI results](https://raw.githubusercontent.com/UplinkMessenger/Uplink/project-status/relay.svg)](https://uplinkmessenger.com/tests/?repo=uplink-relay)
 
 Run your own relay to pass encrypted messages between devices on different networks.
 
