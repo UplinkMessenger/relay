@@ -16,7 +16,7 @@ import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
 
-/// The Marketplace's limits, from the environment where they are set (`GHOST_MARKET_*`, tool/deploy-relay.mjs's KNOWN
+/// The Marketplace's limits, from the environment where they are set (`GHOST_MARKET_*`, tool/release/deploy-relay.mjs's KNOWN
 /// lists the same names, [names]). Each has a default where it is not set.
 class MarketConfig {
   const MarketConfig({
@@ -50,7 +50,7 @@ class MarketConfig {
   final bool on;
 
   /// The largest package, screenshot and request body, in bytes, and how many screenshots a submission may have. A body
-  /// is never more than Caddy lets through (tool/deploy-site.mjs's request_body, 10 MiB: 10,485,760 bytes).
+  /// is never more than Caddy lets through (tool/release/deploy-site.mjs's request_body, 10 MiB: 10,485,760 bytes).
   final int maxPackage, maxShot, maxShots, maxBody;
 
   /// What the Marketplace may keep on disk in all, packages and screenshots, in bytes; and per developer.
@@ -115,7 +115,7 @@ class MarketConfig {
       maxPackage: read('GHOST_MARKET_MAX_PACKAGE', d.maxPackage, most: 1048576),
       maxShot: read('GHOST_MARKET_MAX_SHOT', d.maxShot, most: 2097152),
       maxShots: read('GHOST_MARKET_MAX_SHOTS', d.maxShots, most: 8),
-      // No bigger than Caddy lets through (tool/deploy-site.mjs's request_body).
+      // No bigger than Caddy lets through (tool/release/deploy-site.mjs's request_body).
       maxBody: read('GHOST_MARKET_MAX_BODY', d.maxBody, most: 10485760),
       total: read('GHOST_MARKET_TOTAL', d.total),
       submissionsADay: read('GHOST_MARKET_SUBMISSIONS_A_DAY', d.submissionsADay),

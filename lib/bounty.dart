@@ -37,7 +37,7 @@ class Bounty {
   /// Whether bounties are paid here at all: the key set is a public key (33 bytes in hex, beginning 02 or 03).
   bool get on => RegExp(r'^0[23][0-9a-f]{64}$').hasMatch(key);
 
-  /// GHOST_BOUNTY_KEY from the relay's environment file (tool/deploy-relay.mjs --env).
+  /// GHOST_BOUNTY_KEY from the relay's environment file (tool/release/deploy-relay.mjs --env).
   static String keyFrom(Map<String, String> env) => (env['GHOST_BOUNTY_KEY'] ?? '').trim().toLowerCase();
 
   /// When each bounty of the last day was paid; and the signatures taken lately (a hash of each, with its signed time),

@@ -4,7 +4,7 @@ import 'dart:io';
 /// The app in a browser, handed out as plain files under `/app/` (docs/OPEN_NETWORK.md, part 6). A page may speak
 /// only to where it came from, and the hub sends no headers that would let another site's
 /// page in, so the app's files and the hub have to be one address: the relay serves the folder `flutter build web`
-/// made (the app's `tool/build-web.mjs`), and anyone running a relay can serve the app with it.
+/// made (the app's `tool/build/build-web.mjs`), and anyone running a relay can serve the app with it.
 ///
 /// It is a folder of files and nothing else:
 ///
@@ -24,7 +24,7 @@ import 'dart:io';
 ///   which only a header can say; no frame of it in anyone's page; no file of it taken as another kind; nothing said
 ///   of where a link was followed from; no window or other site's page sharing its process or reading its files; and
 ///   no camera, microphone, location or screen asked for. The same as app.satellite.im's (the app's
-///   tool/deploy-site.mjs), but for HSTS, which is the server in front of a relay's to say.
+///   tool/release/deploy-site.mjs), but for HSTS, which is the server in front of a relay's to say.
 ///
 /// GET and HEAD only. Nothing is written, logged or kept about who asked.
 class WebApp {
@@ -34,7 +34,7 @@ class WebApp {
   final Directory dir;
 
   /// Beside the page: answered with `Clear-Site-Data: "storage"` and nothing else (the app's lib/web/browser_web.dart asks
-  /// for it as it wipes; app.satellite.im's block in tool/deploy-site.mjs answers the same), and only to the page itself
+  /// for it as it wipes; app.satellite.im's block in tool/release/deploy-site.mjs answers the same), and only to the page itself
   /// ([clearAsker]).
   static const clearPath = 'clear-site-data';
 
@@ -74,7 +74,7 @@ class WebApp {
     }
   }
 
-  /// What every answer under `/app/` carries (the app's tool/deploy-site.mjs sends the same at app.satellite.im, with HSTS).
+  /// What every answer under `/app/` carries (the app's tool/release/deploy-site.mjs sends the same at app.satellite.im, with HSTS).
   Map<String, String> get headers => {
         'Content-Security-Policy': policy,
         'X-Frame-Options': 'DENY',

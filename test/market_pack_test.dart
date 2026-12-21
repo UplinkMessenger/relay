@@ -1,6 +1,6 @@
 // The relay's copy of what it checks in a plugin pack (lib/market_pack.dart), held to the same vectors and cases as
 // the app's lib/plugins/pack/, and its lists
-// to the app's own, read out of the plugin kit's format.dart (../packages/uplink_plugin_kit/lib/format.dart, since 2026-12-10).
+// to the app's own, read out of the plugin kit's format.dart (../../packages/uplink_plugin_kit/lib/format.dart, since 2026-12-10).
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -102,7 +102,7 @@ void main() {
 
   test('form schema matches the author kit and excludes SMS rules', () {
     expect(File('lib/market_form.dart').readAsStringSync(),
-        File('../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
+        File('../../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
     final form = pack(changes: {
       'format': formFormat, 'permissions': ['write'],
       'rules': <String,Object?>{'form': {'fields': [{'id':'detail', 'kind':'text', 'label':'Detail'}], 'template':'{detail}'}}
@@ -230,7 +230,7 @@ void main() {
         expect(utf8.decode(bytes), text, reason: name);
         expect(issues(jsonDecode(utf8.decode(canonicalBytes(jsonDecode(utf8.decode(bytes)))))), [('id_example', 'id')], reason: name);
       }
-    }, skip: mine.isEmpty ? '../apps/uplink/test/fixtures/packs isn\'t on this branch yet (the app\'s, merged first)' : null);
+    }, skip: mine.isEmpty ? '../../apps/uplink/test/fixtures/packs isn\'t on this branch yet (the app\'s, merged first)' : null);
   });
 
   group('each issue the relay gives', () {
@@ -377,7 +377,7 @@ void main() {
   });
 
   group('the vocabularies', () {
-    final file = File('../packages/uplink_plugin_kit/lib/format.dart');
+    final file = File('../../packages/uplink_plugin_kit/lib/format.dart');
     final there = file.existsSync();
     test('are the app\'s own lists, read out of the plugin kit\'s format.dart', () {
       final src = file.readAsStringSync();

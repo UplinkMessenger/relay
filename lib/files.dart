@@ -1853,7 +1853,7 @@ class Files {
   }
 }
 
-/// What the files store may hold, from the environment where it is set (`GHOST_FILES_*`, tool/deploy-relay.mjs).
+/// What the files store may hold, from the environment where it is set (`GHOST_FILES_*`, tool/release/deploy-relay.mjs).
 class FilesConfig {
   const FilesConfig({
     // 50 GB a file as the app shows sizes (decimal), with room for its sealing (16 bytes a 256 KiB chunk, about 3.1
@@ -1931,7 +1931,7 @@ class FilesConfig {
   Duration get partLife => Duration(hours: partHours);
 
   /// Every limit from its `GHOST_FILES_*` name where it is set to a whole number above nought, else as it was
-  /// (tool/deploy-relay.mjs's KNOWN lists the same names): Matt, 2026-11-17: "Finish the missing pieces that went
+  /// (tool/release/deploy-relay.mjs's KNOWN lists the same names): Matt, 2026-11-17: "Finish the missing pieces that went
   /// unfinished": the limits added after the first review had defaults only.
   factory FilesConfig.fromEnvironment(Map<String, String> env) {
     int read(String name, int fallback) {
@@ -1949,7 +1949,7 @@ class FilesConfig {
       spacesPerId: read('GHOST_FILES_SPACES_PER_ID', d.spacesPerId),
       idleDays: read('GHOST_FILES_IDLE_DAYS', d.idleDays),
       writesPerMinute: read('GHOST_FILES_WRITES_PER_MINUTE', d.writesPerMinute),
-      // A piece may not be bigger than Caddy lets through (tool/deploy-site.mjs's request_body, 10 MiB).
+      // A piece may not be bigger than Caddy lets through (tool/release/deploy-site.mjs's request_body, 10 MiB).
       maxBody: min(read('GHOST_FILES_MAX_BODY', d.maxBody), 10 << 20),
       maxOp: read('GHOST_FILES_MAX_OP', d.maxOp),
       maxOps: read('GHOST_FILES_MAX_OPS', d.maxOps),

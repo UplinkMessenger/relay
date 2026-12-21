@@ -502,8 +502,8 @@ void main() {
       expect(example, contains(n), reason: '$n in relay.env.example');
     }
     // In a clone of the relay alone the app's file isn't there (audit of 2026-12-11, L30).
-    if (!File('../tool/deploy-relay.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../tool/deploy-relay.mjs): the deploy script's names not checked");
-    final deploy = File('../tool/deploy-relay.mjs').readAsStringSync();
+    if (!File('../../tool/release/deploy-relay.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../../tool/release/deploy-relay.mjs): the deploy script's names not checked");
+    final deploy = File('../../tool/release/deploy-relay.mjs').readAsStringSync();
     for (final n in WireBudget.names) {
       expect(deploy, contains('$n:'), reason: '$n in the deploy script\'s known names');
     }

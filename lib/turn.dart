@@ -31,7 +31,7 @@ class TurnConfig {
   bool get on => secret.isNotEmpty && urls.isNotEmpty;
 
   /// `GHOST_TURN_SECRET`, `GHOST_TURN_URLS` (comma-separated) and `GHOST_TURN_TTL` (seconds), from the relay's
-  /// environment file (tool/deploy-relay.mjs --env).
+  /// environment file (tool/release/deploy-relay.mjs --env).
   factory TurnConfig.fromEnvironment(Map<String, String> env) {
     final ttl = int.tryParse((env['GHOST_TURN_TTL'] ?? '').trim());
     return TurnConfig(

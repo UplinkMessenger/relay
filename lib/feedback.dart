@@ -39,7 +39,7 @@ class FeedbackConfig {
   /// Whether both are set; where not, `/feedback` answers 503.
   bool get on => notionToken.isNotEmpty && dataSource.isNotEmpty;
 
-  /// `GHOST_NOTION_TOKEN` and `GHOST_NOTION_FEEDBACK`, from the relay's environment file (tool/deploy-relay.mjs --env).
+  /// `GHOST_NOTION_TOKEN` and `GHOST_NOTION_FEEDBACK`, from the relay's environment file (tool/release/deploy-relay.mjs --env).
   factory FeedbackConfig.fromEnvironment(Map<String, String> env, {DateTime? now}) {
     final setting = env['GHOST_FEEDBACK_QA'] ?? '';
     final match = RegExp(r'^([0-9a-f]{32}),(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$').firstMatch(setting);

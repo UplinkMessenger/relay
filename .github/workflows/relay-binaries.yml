@@ -1,6 +1,6 @@
 # The relay as a program for Windows (and the others, to check them), as people download it: bin/relay.dart compiled to
 # one native program. Dart compiles for Windows only on Windows; the Mac and Linux ones are also built (and the Mac one
-# signed and notarised) on the Mac by the app's tool/build-relay.mjs. Run by hand, or on a tag.
+# signed and notarised) on the Mac by the app's tool/build/build-relay.mjs. Run by hand, or on a tag.
 name: Relay programs
 on:
   workflow_dispatch:

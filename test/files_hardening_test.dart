@@ -368,10 +368,10 @@ void main() {
         [for (var i = 0; i < FilesConfig.names.length; i++) 1000 + i]);
     expect(FilesConfig.fromEnvironment({'GHOST_FILES_MAX_BODY': '${64 << 20}'}).maxBody, 10 << 20, reason: 'no bigger than Caddy lets through');
     expect(FilesConfig.fromEnvironment({'GHOST_FILES_TOTAL': 'lots', 'GHOST_FILES_MAX_OP': '0'}).total, d.total);
-    // tool/deploy-relay.mjs knows every one of these names (it refuses a name it doesn't).
+    // tool/release/deploy-relay.mjs knows every one of these names (it refuses a name it doesn't).
     // In a clone of the relay alone the app's file isn't there: the rest above is still held to (audit of 2026-12-11, L30).
-    if (!File('../tool/deploy-relay.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../tool/deploy-relay.mjs): the deploy script's names not checked");
-    final known = File('../tool/deploy-relay.mjs').readAsStringSync();
+    if (!File('../../tool/release/deploy-relay.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../../tool/release/deploy-relay.mjs): the deploy script's names not checked");
+    final known = File('../../tool/release/deploy-relay.mjs').readAsStringSync();
     for (final n in FilesConfig.names) {
       expect(known, contains('$n:'), reason: n);
     }

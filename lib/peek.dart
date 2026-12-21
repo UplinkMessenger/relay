@@ -14,7 +14,7 @@
 /// look public and then point inward. Redirects are followed here, four at most, each looked at the same way.
 ///
 /// **Never a page in a browser.** What comes back is another site's, served from the relay's own address, and on
-/// satellite.im that is the web app's own origin (tool/deploy-site.mjs sends /peek there). Shown as a page, a site's
+/// satellite.im that is the web app's own origin (tool/release/deploy-site.mjs sends /peek there). Shown as a page, a site's
 /// script would run as that origin and could read what the web app keeps (the audit of 2026-12-14). So a browser that
 /// says it is opening it as a page or a frame ([shownAsPage]) gets nothing, and every answer carries a policy that runs
 /// nothing and shows nothing ([policy]) and, for a page, is to be saved, not shown. The app reads it with a plain

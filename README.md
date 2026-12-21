@@ -1,7 +1,7 @@
 # Uplink's relay
 
 Passes sealed frames between a phone and the computer it is paired with when they are on different networks
-(Matt, 2026-11-13: "I'd like to support both a relay server and local networking"; [../docs/desktop.md](../docs/desktop.md)).
+(Matt, 2026-11-13: "I'd like to support both a relay server and local networking"; [../../docs/desktop.md](../../docs/desktop.md)).
 Dart's own library and nothing else. It is on our server since 2026-11-14 (Matt: "Deploy the relay"), behind
 ghost-sms.com: `wss://ghost-sms.com/relay` and `wss://ghost-sms.com/hub`.
 
@@ -15,16 +15,16 @@ dart compile exe bin/relay.dart -o ghost-relay # one file to run on a server
 
 Use the `dart` that comes with Flutter (`$(dirname $(which flutter))/dart`) where another is first on the path.
 
-**Running your own** (GMFB-25): [../docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md). A Dockerfile here, and in
+**Running your own** (GMFB-25): [../../docs/SELF_HOSTING.md](../../docs/SELF_HOSTING.md). A Dockerfile here, and in
 `deploy/` a Compose file with Caddy, a systemd unit, Caddy and nginx configs, a coturn config, and `relay.env.example`
 listing every variable the relay reads (none is required). A relay is an island unless its keeper switches on talking
 to other relays (`GHOST_FED`, "Other relays" below): then two people whose apps use different relays can be friends.
 
 ## The app in a browser (`/app/`)
 
-`--web <folder>` (or `GHOST_WEB_DIR`) names a folder holding the app built for a browser (`node tool/build-web.mjs`
+`--web <folder>` (or `GHOST_WEB_DIR`) names a folder holding the app built for a browser (`node tool/build/build-web.mjs`
 in the app's folder writes `build/web`), and the relay serves it as plain files under `/app/` (`lib/web_app.dart`).
-A build that names no hub (the plain `node tool/build-web.mjs`) dials `/hub` where its page came from, so the page and
+A build that names no hub (the plain `node tool/build/build-web.mjs`) dials `/hub` where its page came from, so the page and
 the hub are one address. Only GET and HEAD; only what is in the folder (no `..`, no names starting with a dot, no
 links leading out of it); no lists of a folder; each file said to be what it is (`application/wasm`,
 `text/javascript`, ...); `index.html` and every file whose name doesn't say what is in it asked for again each time
@@ -38,21 +38,21 @@ lets the app's own page ask for the camera and the microphone (for calls, where 
 for location or the screen. HSTS is for the web server in front of the relay to say. Behind a
 web server, pass `/app/` on to the relay beside `/hub`. Without the option there is no `/app/`.
 
-Serve it from its own address if you can (as satellite.im does: app.satellite.im, the app's `tool/deploy-site.mjs`): a page
+Serve it from its own address if you can (as satellite.im does: app.satellite.im, the app's `tool/release/deploy-site.mjs`): a page
 at the same address as anything else there (a site with scripts written into it, the relay's `/link` pages) shares the
 app's store in the browser, and a script slipped into one of those could read what the app keeps. A page there
 sends the relay two things across addresses, a report (`POST /market/abuse`) and feedback (`POST /feedback`):
 `GHOST_APP_ORIGIN` names that address (`https://app.satellite.im` for satellite.im), and the relay answers those two, and
 nothing else, so the page may read them (CORS: `Access-Control-Allow-Origin` that address, a `POST` with the app's
 signature headers). Without it, the page at its own address can send neither. A build with Files spaces (every
-`tool/build-web.mjs` build but `--no-files`) also lists, reads and writes a space's files there: the relay answers `/files/<space>…`
+`tool/build/build-web.mjs` build but `--no-files`) also lists, reads and writes a space's files there: the relay answers `/files/<space>…`
 to that address too (`GET`, `PUT`, `POST`, `DELETE`, with the space's token, a `Range` and the signature's headers),
 and still asks every request for the token and every write for its signature.
 
 What the web server in front of the relay answers on its own carries no CORS header: a body over its limit (`413`
 from Caddy's `request_body`), a `502` while the relay restarts. A page across addresses is shown none of those, only
 a failed request, which the app takes as the relay out of reach (an upload waits and tries again). satellite.im's blocks
-(`tool/deploy-site.mjs`) let a Files request carry 10 MiB, over the app's pieces of 4 MB and their seals.
+(`tool/release/deploy-site.mjs`) let a Files request carry 10 MiB, over the app's pieces of 4 MB and their seals.
 
 ## Feedback budgets
 
@@ -68,7 +68,7 @@ deliveries, delivery failures and quota refusals. Failure logs omit feedback con
 The same program also serves **the hub** at any address ending `/hub`: where two people's apps find each other
 through this server (Matt, 2026-11-14: "for right now we can use our servers to negotiate calls through the app").
 It is `lib/hub.dart`, with its own signature checking in `lib/p256.dart`, and is described with the rest of the
-app's routes in [../docs/network.md](../docs/network.md). Behind a web server it needs one more line beside the
+app's routes in [../../docs/network.md](../../docs/network.md). Behind a web server it needs one more line beside the
 relay's: in Caddy, `handle /hub { reverse_proxy 127.0.0.1:8787 }`. What it holds for people who are away is in
 memory: at most 96 MB of packets (each counted with 256 bytes for what holding it costs), and 20,000 connections. On disk it keeps the relay's own key and the home records
 people gave it where it talks to other relays (`relay-key.json`, `homes.json`: "Other relays", below), and the names
@@ -155,7 +155,7 @@ an app that dialled a name not listed is refused, and doesn't fall back to v1. A
 long as it is listed: whoever held it next could take a v2 sign-in made for it. Taking the names away again (or an env
 file that leaves them out: the deploy's `--env` replaces the box's whole environment) turns the hold off, not the keys.
 
-**A relay hosted from the app** (the app's `lib/relay_host`; [../docs/OPEN_NETWORK.md](../docs/OPEN_NETWORK.md), section
+**A relay hosted from the app** (the app's `lib/relay_host`; [../../docs/OPEN_NETWORK.md](../../docs/OPEN_NETWORK.md), section
 5) is this same hub run inside the app, which asks four things of it. Each is a setting of `Hub` that does nothing unless
 it is set, and `bin/relay.dart` sets none of them: a relay on a server, satellite.im's, says and does what it did.
 
@@ -237,7 +237,7 @@ relay keeps the first valid move for each old id in `moves.json`, for good, and 
 Relays that pass sealed packets to each other, so two people whose apps use different relays can be friends and talk
 (Matt, 2026-11-22: "I'd like the relays to be able to talk to each other"). It is `lib/federation.dart`, with the home
 record in `lib/home_record.dart` and the rules for dialling out in `lib/fed_dial.dart`; the plan it follows is
-[../docs/OPEN_NETWORK.md](../docs/OPEN_NETWORK.md), section 4 (the code differs where it is safer: what the review of
+[../../docs/OPEN_NETWORK.md](../../docs/OPEN_NETWORK.md), section 4 (the code differs where it is safer: what the review of
 2026-11-22 asked for). **Off unless `GHOST_FED` is set, and off it does nothing at all**: no key is made, no record
 kept or answered (`home` and `home?` are answered as a relay from before answers them), no `relay` in the hello, and a
 relay's hello is a bad hello (4400), as it always was.
@@ -421,7 +421,7 @@ IPv4 written inside IPv6), on port 80 or 443, with no name and password in it; t
 looked at, so a name can't pass and then point inward, and TLS still checks the certificate against the name.
 Redirects are followed here, four at most, each looked at the same way. Each place may ask 120 times a minute, and 32
 fetches run at once in all. Nothing is kept or logged. The app's page in a browser may read the answers (`appOrigin`).
-Caddy must pass `/peek` and `/peek/*` to the relay, as `tool/deploy-site.mjs` does for satellite.im.
+Caddy must pass `/peek` and `/peek/*` to the relay, as `tool/release/deploy-site.mjs` does for satellite.im.
 
 ## Passed on for the app (`/usage`, `/chain`)
 
@@ -443,7 +443,7 @@ place may ask 120 times a minute, and 32 requests are passed on at once for each
   comes back. `GHOST_CHAIN=off` passes none on; `GHOST_CHAIN_HOSTS` (commas between) is the list of servers in place of
   the app's.
 
-Caddy must pass `/usage` and `/chain` to the relay, as `tool/deploy-site.mjs` does for satellite.im.
+Caddy must pass `/usage` and `/chain` to the relay, as `tool/release/deploy-site.mjs` does for satellite.im.
 
 ## Hops (`/hop`) and an onion address
 
@@ -467,7 +467,7 @@ relays are kept by different people.
   a hop that carries nothing either way for five minutes is closed. The hub's hello says `"hop": true` while it is on.
 - At the far relay, everyone who comes through one hop is one place, so that relay's limits for a place (new
   accounts an hour, link previews a minute) are theirs together.
-- Caddy must pass `/hop` to the relay, WebSocket and all, as `tool/deploy-site.mjs` does for satellite.im.
+- Caddy must pass `/hop` to the relay, WebSocket and all, as `tool/release/deploy-site.mjs` does for satellite.im.
 
 **Where it is**: `GHOST_PLACE=Bend, Oregon` and `GHOST_PLACE_AT=44.06,-121.31` (latitude, longitude) have the hub's
 hello say them (`"place": {"city": "Bend, Oregon", "lat": 44.06, "lon": -121.31}`), and an app that has added this
@@ -633,16 +633,16 @@ deployed was never kept either: those devices do the same. The same deploy keeps
 `GHOST_APP_ORIGIN=https://app.satellite.im` in its env for app.satellite.im's reports and feedback (`deploy-relay.mjs --env`
 replaces the whole file: put the rest of it in too).
 
-    node tool/deploy-relay.mjs --keep-connection && node tool/deploy-site.mjs --caddy   # the first time: one login
-    node tool/deploy-relay.mjs                                                          # after that, when relay/ changes
+    node tool/release/deploy-relay.mjs --keep-connection && node tool/release/deploy-site.mjs --caddy   # the first time: one login
+    node tool/release/deploy-relay.mjs                                                          # after that, when relay/ changes
     flutter test tool/net/live_hub_test.dart --dart-define=HUB=wss://ghost-sms.com/hub  # two made-up installs through it
 
-`tool/deploy-relay.mjs` builds the relay for the box from the Mac (`dart compile exe --target-os linux
+`tool/release/deploy-relay.mjs` builds the relay for the box from the Mac (`dart compile exe --target-os linux
 --target-arch x64`), and in one ssh session checks it arrived whole and runs there, that its port is its own or
 nobody's, then installs it: a user of its own with no shell (`ghost-relay`), the program in `/opt/ghost-relay`,
 what it keeps in `/var/lib/ghost-relay`, and a systemd service (`ghost-relay`) that restarts it, may write nowhere
 else, and may use 300 MB and one processor. It listens on `127.0.0.1:18787`: 8787 is another site's on that box,
-which the first deploy found and stopped at before changing anything. `tool/deploy-site.mjs --caddy` writes
+which the first deploy found and stopped at before changing anything. `tool/release/deploy-site.mjs --caddy` writes
 `@relay path /hub /relay/*` and `reverse_proxy 127.0.0.1:18787` into ghost-sms.com's own block of the shared
 Caddyfile, with that script's backup and its asking of every other site before and after.
 
@@ -657,8 +657,8 @@ themselves) and loses what the hub held, unless `GHOST_HUB_KEEP_HELD=1` keeps it
 Plugins from other developers and their review (Matt, 2026-11-20: "I would like users to be able to develop and
 submit their own plugins to our plugin marketplace and I'd like to be able to verify them for the store through a
 review process"): `lib/market.dart`, with the checks of a pack it shares with the app in `lib/market_pack.dart` and
-what it keeps in `lib/market_store.dart`. Plain HTTP under `/market`, which `tool/deploy-site.mjs --caddy` passes on
-with Files' and feedback's routes. [../docs/marketplace.md](../docs/marketplace.md) is the maintainers' note.
+what it keeps in `lib/market_store.dart`. Plain HTTP under `/market`, which `tool/release/deploy-site.mjs --caddy` passes on
+with Files' and feedback's routes. [../../docs/marketplace.md](../../docs/marketplace.md) is the maintainers' note.
 
 **What it keeps**, in `<data>/market` (`/var/lib/ghost-relay/market` on the box): `state.json` (plugins, submissions,
 developers, reports, withdrawals and retired keys), saved after each change, with `state.json.bak` the copy before
@@ -712,7 +712,7 @@ Answers are JSON, `{"ok": true, …}` or `{"ok": false, "error": "<code>", "mess
 `application/octet-stream` and screenshots `image/png`, and nothing uploaded is ever served as anything a browser
 would run (`nosniff`, a sandboxing CSP).
 
-**Limits**, each with a default (`GHOST_MARKET_*` in the env file, which tool/deploy-relay.mjs's KNOWN lists): `ON` (0
+**Limits**, each with a default (`GHOST_MARKET_*` in the env file, which tool/release/deploy-relay.mjs's KNOWN lists): `ON` (0
 closes it), `MAX_PACKAGE`, `MAX_SHOT`, `MAX_SHOTS`, `MAX_BODY` (held to Caddy's 10 MiB), `TOTAL`,
 `BYTES_PER_DEVELOPER`, `SUBMISSIONS_A_DAY`, `SUBMISSIONS_PER_ADDRESS`, `OPEN_PER_DEVELOPER`, `OPEN_PER_ADDRESS`,
 `OPEN_TOTAL`, `OPEN_UNVERIFIED`, `NAME_AGE_DAYS`, `PLUGINS_PER_DEVELOPER`, `MAX_PLUGINS`, `SIGNED_AN_HOUR`,
@@ -737,9 +737,9 @@ screenshot nothing names is deleted.
     flutter test tool/net/live_market_test.dart --dart-define=MARKET=https://satellite.im/market   # after a deploy, by hand
 
 The live check reads what anyone may, asks as a throwaway key for its own submissions, and submits and retires
-nothing. Shipping the market is `node tool/deploy-relay.mjs`, and its route `node tool/deploy-site.mjs --caddy`: each
+nothing. Shipping the market is `node tool/release/deploy-relay.mjs`, and its route `node tool/release/deploy-site.mjs --caddy`: each
 on Matt's word.
 
 Elsewhere: listen on 127.0.0.1 and let the web server that holds the certificate pass the site to it (every path:
 `/hub`, `/relay/*`, `/files`, `/word`, `/link`, `/market`), with WebSockets and a 10 MiB body allowed. It needs no
-other setup; [../docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md) has the samples.
+other setup; [../../docs/SELF_HOSTING.md](../../docs/SELF_HOSTING.md) has the samples.
