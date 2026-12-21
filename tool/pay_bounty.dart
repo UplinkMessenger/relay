@@ -6,8 +6,7 @@ import 'package:ghost_relay/bounty.dart';
 import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/sha256.dart';
 
-/// Pays a feedback bounty in souls through the relay's /bounty (lib/bounty.dart; Matt, 2026-11-21: "i want you to pay
-/// the bounties for me", then "A bounty key on the relay").
+/// Pays a feedback bounty in souls through the relay's /bounty (lib/bounty.dart).
 ///
 ///     dart run tool/pay_bounty.dart key                      makes the key once; prints its public half for GHOST_BOUNTY_KEY
 ///     dart run tool/pay_bounty.dart pay <ghost id> <souls> <why> --relay https://relay.example.com

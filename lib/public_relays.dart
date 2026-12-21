@@ -5,9 +5,7 @@ import 'dart:typed_data';
 
 import 'sha256.dart';
 
-/// Public relays (docs/CIRCLE_RELAYS.md in the app, section 8; Matt, 2026-12-06: "Would it be possible for relays to
-/// join the public network so they can share their connection with all users on the uplink network optionally, without
-/// seeing IPs or data by proxying through an official relay first", then "yes").
+/// Public relays (docs/CIRCLE_RELAYS.md in the app, section 8).
 ///
 /// A relay hosted from someone's app may share its disk with everyone on Uplink. Nobody's app ever connects to it:
 /// apps stay on the official relays, and an official relay hands a public relay work over the link the public relay

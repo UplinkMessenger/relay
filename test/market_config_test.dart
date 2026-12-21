@@ -1,6 +1,5 @@
-// The Marketplace's limits from the relay's environment (relay/lib/market.dart MarketConfig.fromEnvironment; Matt,
-// 2026-11-20: "I'd like to be able to verify them for the store through a review process"): each name's default, what a
-// value is held to, what is ignored, and that the deploy scripts know the names and the route.
+// The Marketplace's limits from the relay's environment (relay/lib/market.dart MarketConfig.fromEnvironment): each
+// name's default, what a value is held to, what is ignored, and that the deploy scripts know the names and the route.
 import 'dart:io';
 
 import 'package:ghost_relay/market.dart';

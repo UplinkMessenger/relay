@@ -33,8 +33,7 @@ class VpnConfig {
   /// Whether more may be bought with money (`POST /vpn/topup`). Off: it answers `billing_off`.
   final bool billing;
 
-  /// What a GB costs in Stardust (`POST /vpn/buy`; Matt, 2026-12-08: "allow for more usage to be purchased with
-  /// stardust"), and the sizes sold, in GB. 0: none sold for Stardust.
+  /// What a GB costs in Stardust (`POST /vpn/buy`), and the sizes sold, in GB. 0: none sold for Stardust.
   final int stardustPerGb;
   final List<int> packs;
 
@@ -115,7 +114,7 @@ List<int> _packs(String? said, List<String> problems) {
 /// - `POST /vpn/challenge` (signed with the app's hub key, [vpnAppWords]), body `{}`: `{ok, nonce}`, good for
 ///   [challengeFor] and once.
 /// - `POST /vpn/lease` (hub-key signed), body `{nonce, node, device, wallet, walletSig}`: the wallet's personal_sign
-///   (hex, 65 bytes) over [vpnWalletWords]. Asked for every connection (Matt: "Every connection"): the wallet signs each
+///   (hex, 65 bytes) over [vpnWalletWords]. Asked for every connection: the wallet signs each
 ///   time, and a lease is good for one connection's day, the device going back to it as its network changes. Answers
 ///   `{ok, lease: {lease, sig}, node, usage}`.
 /// - `POST /vpn/usage` (hub-key signed), body `{}`: `{ok, usage}` for the meter: `{wallet?, used, free, extra, limit,
@@ -450,9 +449,9 @@ class VpnAuthority {
 
   Future<void> _lease(String hubId, Map<String, dynamic> j, Future<void> Function(int, Map<String, Object?>) answer, Future<void> Function(int, String) refuse) async {
     final nonce = j['nonce'], code = j['node'], device = j['device'], walletSaid = j['wallet'], walletSig = j['walletSig'];
-    // walletSig may be left out once this account's wallet is bound (Matt, 2026-12-08: "update the VPN to not need to
-    // be signed for every connection"): the wallet signed when it was bound, and every request is signed with the
-    // account's hub key all the same, so a later lease for the same wallet needs only the challenge.
+    // walletSig may be left out once this account's wallet is bound: the wallet signed when it was bound, and every
+    // request is signed with the account's hub key all the same, so a later lease for the same wallet needs only the
+    // challenge.
     if (nonce is! String || code is! String || device is! String || walletSaid is! String || (walletSig != null && walletSig is! String)) return refuse(HttpStatus.badRequest, 'bad_request');
     final wallet = walletSaid.toLowerCase();
     if (!RegExp(r'^0x[0-9a-f]{40}$').hasMatch(wallet) || !VpnLease.isWireGuardKey(device)) return refuse(HttpStatus.badRequest, 'bad_request');

@@ -7,9 +7,7 @@ import 'dart:typed_data';
 
 import 'sha256.dart';
 
-/// Circle relays, stage 4 (docs/CIRCLE_RELAYS.md, section 5; Matt, 2026-12-06: "should expand the file storage
-/// capabilities for circles by allowing the user to allot drive space for the relay and talk to official relays so
-/// users don't need to switch to their relay to utilize the added space"). What an official relay asks of a circle
+/// Circle relays, stage 4 (docs/CIRCLE_RELAYS.md, section 5). What an official relay asks of a circle
 /// relay over the link, and what the circle relay keeps:
 ///
 /// - **Chunks of Files spaces' files** ([CircleRelayLink.put] and the rest, the "Chunks" contract): an official relay
@@ -167,8 +165,8 @@ class FramedCircleRelayLink implements CircleRelayLink {
 /// The circle relay's side: chunks of its circles' Files spaces on its disk, under `<dir>/<room hash>/<chunk hash>`,
 /// counted by room hash; and the history and held DMs it is passed, handed to its own hub ([keepCopy], [holdCopy]).
 ///
-/// **Shares** (section 9; Matt, 2026-12-06: "divide the storage between public data, and the circles the relay is
-/// partnered with"). The disk the host gave ([disk]) is divided between the circles holding a live grant ([circles])
+/// **Shares** (section 9). The disk the host gave ([disk]) is divided between the circles holding a live grant
+/// ([circles])
 /// and the public where the relay is shared with everyone ([public]), by the weights in limits.json's `shares`
 /// (missing ones count 1). Each share is the ceiling for its circle's chunks, history and held DMs together
 /// ([otherUsed] counts the last two): a share that isn't used lends its room to the others, until its owner asks for

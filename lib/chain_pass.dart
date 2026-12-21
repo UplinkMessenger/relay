@@ -1,4 +1,4 @@
-/// A wallet's questions to a chain's public servers, passed on (Matt, 2026-12-04: "Close the three leaks"), so those
+/// A wallet's questions to a chain's public servers, passed on, so those
 /// servers see the relay's address and not the device's. Before this the app asked them itself (lib/wallet/rpc.dart in
 /// the app): each one saw the device's network address beside the wallet address or transfer it asked about, which
 /// ties a person's address to their wallet.
@@ -43,8 +43,8 @@ class ChainPass {
 
   /// What the app asks a chain (lib/wallet/rpc.dart in the app), and nothing else: a transfer, its receipt and trace,
   /// a balance, a contract's code or a read of it, the latest block; and on Solana, a signed transfer sent
-  /// (`sendTransaction`, which only the person's own wallet can sign). The app's built-in wallet (Matt, 2026-12-08:
-  /// "generate a wallet from our account") signs its own Monad transfers, so it asks for what making one takes: its
+  /// (`sendTransaction`, which only the person's own wallet can sign). The app's built-in wallet signs its own Monad
+  /// transfers, so it asks for what making one takes: its
   /// next nonce, the latest block's base fee, the tip, the gas, and the signed transfer sent.
   static const methods = {
     'eth_blockNumber',

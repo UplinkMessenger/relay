@@ -9,7 +9,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// A room keeps what is marked to be kept (Matt, 2026-11-18: "I can't see their messages in spaces within a circle"):
+/// A room keeps what is marked to be kept:
 /// written while a phone was closed, it is handed to the phone when it comes into the room, sealed as it was sent.
 
 final _rnd = Random(7);
@@ -115,7 +115,7 @@ void main() {
     expect(again.frames.length, 1);
   });
 
-  // Matt, 2026-12-05: "cache messages for up to 30 days on the relay so circles and spaces don't loose messages". A
+  // A
   // month of a space is too much to hand over on every join: a device says when it last joined (`after`, the `at` it was
   // told then) and is handed what came since, as far back as the room keeps; a build from before is handed what a room
   // kept then.

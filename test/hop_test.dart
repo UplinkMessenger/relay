@@ -8,7 +8,7 @@ import 'package:ghost_relay/hub.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// A hop (lib/hop.dart; Matt, 2026-12-04: "also enable both the relay hop AND an option for Tor"): an app's
+/// A hop (lib/hop.dart): an app's
 /// connection carried on to another relay, byte for byte, only to the relays on the keeper's list, on the public
 /// internet, on their own port.
 void main() {

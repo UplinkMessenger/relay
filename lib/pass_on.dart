@@ -1,5 +1,5 @@
 /// What the app asks of a service on the internet, passed on by the relay, so the service sees the relay's address and
-/// not the device's (Matt, 2026-12-04: "Close the three leaks"). The two that use it: usage events to PostHog
+/// not the device's. The two that use it: usage events to PostHog
 /// (usage_pass.dart, `/usage`) and a wallet's questions to a chain's public servers (chain_pass.dart, `/chain`). Link
 /// previews (peek.dart) came first and fetch any public page; these two go only to the services their keeper names.
 ///

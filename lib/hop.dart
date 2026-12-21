@@ -1,5 +1,5 @@
 /// A hop: this relay carrying an app's connection on to another relay, so that relay sees this one's address and not
-/// the device's (Matt, 2026-12-04: "also enable both the relay hop AND an option for Tor"). Apple's Private Relay and
+/// the device's. Apple's Private Relay and
 /// a two-hop VPN work the same way: this relay sees who connected (their address) and to which relay, never what they
 /// say, which is sealed end to end inside TLS to the relay they reach; that relay sees what an app may show it, and
 /// this relay's address in place of the device's. It hides something only where the two are kept by different people.

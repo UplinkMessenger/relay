@@ -180,10 +180,8 @@ class MarketConfig {
   ];
 }
 
-/// The Marketplace: the store of plugins from other developers and its review queue (Matt, 2026-11-20: "I would like
-/// users to be able to develop and submit their own plugins to our plugin marketplace and I'd like to be able to verify
-/// them for the store through a review process ... Add a submission area with a form to accept an icon, description,
-/// plugin tags, etc"), plain HTTP under `/market` (docs/marketplace.md; README.md lists the routes).
+/// The Marketplace: the store of plugins from other developers and its review queue, plain HTTP under `/market`
+/// (docs/marketplace.md; README.md lists the routes).
 ///
 /// - **What it keeps** (market_store.dart): each submitted package and its screenshots by their SHA-256, each
 ///   submission's state and notes, each plugin's listing and approved versions, developers (by hub id) and whether they

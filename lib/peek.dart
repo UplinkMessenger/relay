@@ -1,5 +1,5 @@
 /// A link's page and its picture, fetched by the relay for the app's link previews, so the site a link goes to sees the
-/// relay's address and not the reader's (Matt, 2026-12-04: "Close the link preview gap"). Before this the app fetched
+/// relay's address and not the reader's. Before this the app fetched
 /// every link in a message itself, as the message was shown: whoever could put a link in a chat someone read (a stranger
 /// in a circle's space) could point it at a server of their own and collect the address of everyone who read it,
 /// without a call and without anyone pressing anything.

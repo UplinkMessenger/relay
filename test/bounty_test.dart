@@ -7,9 +7,8 @@ import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/sha256.dart';
 import 'package:test/test.dart';
 
-/// Bounties in souls paid by the bounty key (bounty.dart; Matt, 2026-11-21: "i want you to pay the bounties for me",
-/// then "A bounty key on the relay"): only that key's requests, signed, fresh and once each; souls alone, a few hundred
-/// at most, with why, so many a day.
+/// Bounties in souls paid by the bounty key (bounty.dart): only that key's requests, signed, fresh and once each;
+/// souls alone, a few hundred at most, with why, so many a day.
 class _Key {
   _Key(int n) : scalar = List.generate(32, (i) => (n * 41 + i * 7 + 5) & 0xff) {
     public = P256.publicOf(scalar);

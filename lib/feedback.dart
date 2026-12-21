@@ -10,10 +10,7 @@ import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
 
-/// Feedback from the app's Share feedback button, filed as a ticket in a Notion board (Matt, 2026-11-19: "wire up
-/// notion to create user feedback tickets add a "share feedback" button ... upload screenshots and explain a bug,
-/// suggest a feature or a few other options ... optionally provide their username automatically so we can give out
-/// bug bounties").
+/// Feedback from the app's Share feedback button, filed as a ticket in a Notion board.
 ///
 /// `POST /feedback`, signed with the sender's hub key as a Files write is (headers `x-ghost-key`, `x-ghost-time`,
 /// `x-ghost-sig` over `ghost-feedback v1\nPOST\n<path>\n<time>\n<body's sha256>`), with a JSON body:
@@ -239,9 +236,9 @@ class Feedback {
     final String ticket;
     _pending++;
     try {
-      // Who sent it, by what stays theirs when the name changes (Matt, 2026-11-20: "tie users names to their accounts ...
-      // so that we can give out bug bounties properly"): the install's id, which the admin page gives souls to, and its
-      // account, which signing back in on another device or after a reinstall keeps. Only where they gave their name.
+      // Who sent it, by what stays theirs when the name changes: the install's id, which the admin page gives souls
+      // to, and its account, which signing back in on another device or after a reinstall keeps. Only where they gave
+      // their name.
       final account = accountOf?.call(id);
       final reporter = named == null ? '' : 'Reporter: $username · Uplink id $id${account == null ? '' : ' · account $account'}';
       ticket = await file(report, username: username, reporter: reporter);

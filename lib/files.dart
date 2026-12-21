@@ -14,8 +14,7 @@ import 'sha256.dart';
 import 'storage_pay.dart' show PlacedChunk;
 import 'traffic.dart';
 
-/// A Files space's store (Matt, 2026-11-17: "add full functionality for filesharing in a space when the space is
-/// designated a Files Space"). A Files space has to work while whoever added a file is away, and the hub holds nothing
+/// A Files space's store. A Files space has to work while whoever added a file is away, and the hub holds nothing
 /// for a room, so the files are kept here, on the relay's disk, under `/files/<space>`.
 ///
 /// - **What it sees.** Blobs and their sizes, and the hub name of whoever wrote each. Every file is sealed on the phone
@@ -344,7 +343,7 @@ class Files {
   /// the space's newest. The last one checked is remembered (by its bytes and its signature's lower twin), so a device
   /// deleting again costs no signature checks.
   ///
-  /// What may follow (Matt, 2026-11-17: "Finish the missing pieces that went unfinished"): an admin's grant from the
+  /// What may follow: an admin's grant from the
   /// owner has no version and can't be withdrawn, so a demoted admin still holds one and can sign a roster that checks
   /// out, naming themselves admin again, at any version. Kept as the newest, it would have refused the owner's real
   /// rosters for good. So: never older than the newest believed, and at the same version only the same bytes; a newer
@@ -490,7 +489,7 @@ class Files {
   /// with the rest of the request by [who]): `{v, h, ad, g}`, its version, the SHA-256 of its signed bytes, the hub ids
   /// of its admins, and from an admin the owner's grant making them one. Not the roster: who has which role, the bans
   /// and mutes are for the space's members to know, and the relay needs them only to judge a moderator's delete
-  /// ([_rosterOf]), which sends the roster then (Matt, 2026-11-17: "Finish the missing pieces that went unfinished").
+  /// ([_rosterOf]), which sends the roster then.
   ///
   /// The owner's word is the last, at any version, lower too, so a version an admin pushed ahead (a demoted one still
   /// holding the owner's old grant) is undone when the owner's device next opens the space. An admin's, one version on
@@ -758,8 +757,7 @@ class Files {
         if (!_allowed(who.id)) return _refuse(r, HttpStatus.tooManyRequests, 'Slow down.');
         // One entry at a time per space: two written at once were both given the same number (the next number was
         // taken before the line was written, the line written, and only then the number moved on), and a device
-        // reading the log skipped the second as one it had (Matt, 2026-11-17: "Finish the missing pieces that went
-        // unfinished").
+        // reading the log skipped the second as one it had.
         final turn = Completer<void>();
         final before = s.appending;
         s.appending = turn.future;
@@ -904,8 +902,7 @@ class Files {
     final after = r.uri.queryParameters['after'];
     if (after != null && int.tryParse(after) != s.seq) {
       // Not written, so not counted against the writer's writes a minute: someone appending without pause can't use up
-      // a newer app's writes by having each land a moment too late (Matt, 2026-11-17: "Finish the missing pieces that
-      // went unfinished").
+      // a newer app's writes by having each land a moment too late.
       _refund(who.id);
       return (HttpStatus.conflict, <String, Object?>{'err': 'The list has moved on. Read it again.', 'seq': s.seq});
     }
@@ -961,10 +958,9 @@ class Files {
         // This relay puts an entry sent with `?after=` only right there (a newer app reads a signed entry out of its
         // place as moved, then); 0.9.2 reads past it.
         'cas': 1,
-        // Uploads not finished yet, each holding its room until it is or is let go (a day after its last piece; Matt,
-        // 2026-11-21: "I need a way to see partially uploaded files, the oddysey uploaded partially but then
-        // disconnected when I restarted the app it stopped uploading but kept the space reserved"). Only what the relay
-        // knows: its id, who started it, its size, how much is here and when it last moved; the name is sealed in the
+        // Uploads not finished yet, each holding its room until it is or is let go (a day after its last piece). Only
+        // what the relay knows: its id, who started it, its size, how much is here and when it last moved; the name
+        // is sealed in the
         // device's own queue. The newest hundred.
         'parts': [
           for (final b in (s.blobs.values.where((b) => !b.done).toList()..sort((a, b) => b.at.compareTo(a.at))).take(100))
@@ -1677,7 +1673,7 @@ class Files {
   /// Sent by a newer app, it says the body's hash and length up front ([bodyShaHeader]) and signs over that hash, so
   /// the signature is checked before a byte is read: someone who knows only an uploader's public key (it is in the
   /// roster) can no longer hold the blob, spend the uploader's writes a minute, or have up to 8 MB written to the disk
-  /// before being found out (Matt, 2026-11-17: "Finish the missing pieces that went unfinished"). What comes is then
+  /// before being found out. What comes is then
   /// held to that hash. Sent by 0.9.2, without the header, the signature over the hash is checked at the end, as
   /// before, and a piece that does not check out is cut back off.
   Future<void> _writeBlob(HttpRequest r, _Space s, _Blob b) async {
@@ -1699,8 +1695,7 @@ class Files {
     } else {
       // A blob its uploader started as a newer app (`pre`) has every piece say its hash up front: one that doesn't is
       // someone choosing the 0.9.2 way to have the relay read and hold up to 8 MB before the signature is checked, and
-      // is refused unread, before it costs the uploader a write (Matt, 2026-11-17: "Finish the missing pieces that went
-      // unfinished"). A blob 0.9.2 started still takes pieces its way.
+      // is refused unread, before it costs the uploader a write. A blob 0.9.2 started still takes pieces its way.
       if (b.pre) return _refuseUnread(r, HttpStatus.forbidden, 'Say the piece\'s hash first.');
       // Who it is is known only once the body's hash is: the key is checked against the blob's writer first.
       List<int> key;
@@ -1861,8 +1856,8 @@ class Files {
 /// What the files store may hold, from the environment where it is set (`GHOST_FILES_*`, tool/deploy-relay.mjs).
 class FilesConfig {
   const FilesConfig({
-    // 50 GB a file as the app shows sizes (decimal), with room for its sealing (16 bytes a 256 KiB chunk, about 3.1 MB)
-    // (Matt, 2026-11-17: "Bump the upload limit to 50GB"); a space holds two of them, the store about half the box's
+    // 50 GB a file as the app shows sizes (decimal), with room for its sealing (16 bytes a 256 KiB chunk, about 3.1
+    // MB); a space holds two of them, the store about half the box's
     // free disk (640 GB that day).
     this.maxFile = 50000000000 + (4 << 20),
     // A space holds 50 GB while this is an alpha, the Alpha testers' too; OnlyGhosts' spaces ([roomy]: its Files and its

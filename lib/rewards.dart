@@ -32,7 +32,7 @@ import 'sha256.dart';
 ///   rules are in `GET /rewards`, with every claimed relay's day so far and what it has been paid in all, for the app's
 ///   list (names of relays and their hosts only, never their keepers).
 ///
-/// **Made harder to farm** (Matt, 2026-12-08: "We want to avoid this being able to be gamified"; the app's
+/// **Made harder to farm** (the app's
 /// docs/stardust_token.md):
 ///
 /// - **Proved, not said.** Each look asks `/reward?c=<a fresh number>`, and a relay from this one on answers with its

@@ -5,10 +5,7 @@ import 'dart:math';
 import 'p256.dart';
 import 'sha256.dart';
 
-/// What the VPN's two halves say to each other and to the app (Matt, 2026-12-08: "let's set that up with small
-/// reasonable limits on each relay and allow users to pick which relay they use, in the future we'll separate the VPNs
-/// from the relays so make sure it's safe, in app show a meter with the usage and plan for us to be able to bill users
-/// at some point for additional usage").
+/// What the VPN's two halves say to each other and to the app.
 ///
 /// - **The authority** (vpn_authority.dart, on uplink-main) decides who may use the VPN, keeps each wallet's month and
 ///   hands out [VpnLease]s, each signed with its own key: never the hub's, so it can move without the hub.

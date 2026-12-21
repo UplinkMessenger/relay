@@ -114,8 +114,8 @@ Future<void> _main(List<String> args) async {
   // Waking a closed iPhone (pushes.dart): Apple's key from the environment (GHOST_APNS_KEY_FILE and the rest);
   // without it tokens are kept and nothing is sent.
   final pushes = Pushes(dataDir: data, config: ApnsConfig.fromEnvironment(env));
-  // Relays that talk to each other (federation.dart; Matt, 2026-11-22: "I'd like the relays to be able to talk to each
-  // other"): this relay's own key (relay-key.json, made the first time) and the home records its people give it
+  // Relays that talk to each other (federation.dart): this relay's own key (relay-key.json, made the first time) and
+  // the home records its people give it
   // (homes.json), both in the data folder. Whether it links with other relays is GHOST_FED: off, unless it is set to
   // open or list; off there is no federation at all (no key made, no record kept, the hub exactly as before).
   final fedConfig = FedConfig.fromEnvironment(env);
@@ -133,11 +133,11 @@ Future<void> _main(List<String> args) async {
   // space here, where it has one.
   federation?.ownerOfRoom = files.ownerOfCircleRoom;
   // Invites waiting for someone not on the app yet, kept by a hash of their number and taken only by the install that
-  // verified it (invites.dart; Matt, 2026-11-17: "a link that eventually follows through after they setup their account").
+  // verified it (invites.dart).
   final invites = Invites(dataDir: data, phoneKeyOf: handles.phoneKeyOf, whoOf: handles.whoOf, verbose: verbose);
-  // Uplink accounts' sealed backups, by address (accounts.dart; Matt, 2026-11-17: "We need to have a way to login to
-  // existing accounts"): usernames and the texted code for a verified number are handles'.
-  // Identities that moved to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md): kept in moves.json, read by
+  // Uplink accounts' sealed backups, by address (accounts.dart): usernames and the texted code for a verified number
+  // are handles'. Identities that moved to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md): kept in
+  // moves.json, read by
   // the hub (the hello, packets), the usernames (a contested one frozen) and the accounts (acct-move, "This wasn't me").
   final moves = Moves(dataDir: data);
   handles.moves = moves;
@@ -152,8 +152,7 @@ Future<void> _main(List<String> args) async {
   final feedback = Feedback(config: FeedbackConfig.fromEnvironment(env), ownsName: handles.ownsName, accountOf: accounts.accountOf, verbose: verbose);
   // Circles' invite words (invite_words.dart): satellite.im/c/<word>.
   final words = InviteWords(dataDir: data);
-  // The Marketplace (market.dart; Matt, 2026-11-20: "I would like users to be able to develop and submit their own
-  // plugins to our plugin marketplace and I'd like to be able to verify them for the store through a review process"):
+  // The Marketplace (market.dart):
   // what it keeps under the data folder, its limits from the environment (GHOST_MARKET_*), and who is who from the
   // handles: a username's owner and when it was claimed, the number or account behind a key, and the admin's sign-in.
   final market = Market(dir: Directory('${data.path}/market'), config: MarketConfig.fromEnvironment(env), ownsName: handles.ownsName, whoOf: handles.whoKept, adminSignedIn: handles.adminSignedIn, claimedOn: handles.claimedOn, usernameOf: handles.usernameOf, verbose: verbose);
@@ -295,8 +294,8 @@ Future<void> _main(List<String> args) async {
   }
   // A keeper who moved to new keys: their claimed relays go to the new id once the move's window closes.
   if (rewards != null) hub.onSettled.add(rewards.moveKeeper);
-  // Stardust for the storage circle relays give their circles (storage_pay.dart; the app's docs/circle_storage_pay.md;
-  // Matt, 2026-12-12: "A: Uplink's pool"). GHOST_STORAGE_PAY=1 on the relay that keeps Stardust and links circle relays
+  // Stardust for the storage circle relays give their circles (storage_pay.dart; the app's
+  // docs/circle_storage_pay.md). GHOST_STORAGE_PAY=1 on the relay that keeps Stardust and links circle relays
   // (GHOST_FED_CIRCLES=on): counted from this relay's own Files index every hour, a chunk of each relay checked, paid
   // once a day out of GHOST_STARDUST_STORAGE_POOL (2,000 unless it says), held 30 days where the buckets are on, to the
   // keeper each relay's card names. Off by default.

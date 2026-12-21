@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'handles.dart' show Fetch;
 
 /// A service that texts a number a code, and says whether a code is the one it sent: what shows a phone number is
-/// someone's (Matt, 2026-11-14: "I'd like to use a third party service that allows us to send the text code to a
-/// number to verify so it can't be spoofed"; docs/me.md in the app).
+/// someone's (docs/me.md in the app).
 ///
 /// The code is made, sent and checked by the service. This server passes a number on to be texted and a code on to
 /// be checked. It keeps no code. Only a verified link can hold a sealed SMS destination. A number typed into the app is not

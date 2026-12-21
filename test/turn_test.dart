@@ -9,8 +9,7 @@ import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/turn.dart';
 import 'package:test/test.dart';
 
-/// The media relay calls fall back on (turn.dart; Matt, 2026-11-21: "if p2p fails please connect over voice through the
-/// relay"): coturn's REST credentials, handed out with a room joined.
+/// The media relay calls fall back on (turn.dart): coturn's REST credentials, handed out with a room joined.
 
 String _hex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 final _rnd = Random(11);

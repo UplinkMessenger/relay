@@ -23,9 +23,8 @@ import 'sha256.dart';
 import 'traffic.dart';
 import 'ws_door.dart';
 
-/// The hub: where two people's apps find each other through this server (Matt, 2026-11-14: "implement a full relay
-/// system for the app that's replacable and swappable so that for right now we can use our servers to negotiate
-/// calls through the app, video chats"). It is one of the app's routes (lib/net/hub_carrier.dart in the app), made
+/// The hub: where two people's apps find each other through this server. It is one of the app's routes
+/// (lib/net/hub_carrier.dart in the app), made
 /// to be taken out and a peer-to-peer one put in its place: it holds no account, no name and no number.
 ///
 /// - **Who someone is.** A key pair made on their phone. Their name here is the first 16 bytes of the SHA-256 of
@@ -39,8 +38,7 @@ import 'ws_door.dart';
 ///   a restart loses at most its last moments (held_store.dart).
 ///   No more than [maxConnections] are connected at once.
 /// - **Who is here.** A connection may ask to be told when some names come and go (`watch`), and whether each is using
-///   the app or has put it away, and when they were last there (Matt, 2026-11-17: "Do the server change in order to get
-///   presense sensing working ... for users who have signed up for a username and are part of our own system"). An app
+///   the app or has put it away, and when they were last there. An app
 ///   says `{"away": true}` as it goes to the background and `{"away": false}` as it comes back; watchers are told
 ///   `{"away": id, "is": bool, "at": ms}`, a going is `{"went": id, "at": ms}` (when they were last using it), and
 ///   the answer to `watch` carries `away` (those here but away) and `seen` (when each not here was last there). Kept
@@ -55,8 +53,7 @@ import 'ws_door.dart';
 ///   key only they hold; the first to name a room sets its token. Whoever holds the token may join and leave at any
 ///   time, is told who is in it, and what one member sends to the room goes to the others. A room nobody is in is
 ///   forgotten.
-/// - **Read-only rooms** (Matt, 2026-11-20: "read only channels for system messages and admin / moderation
-///   announcements"): a circle's read-only space has a room whose name is made from the circle owner's public key
+/// - **Read-only rooms**: a circle's read-only space has a room whose name is made from the circle owner's public key
 ///   ([anchoredName]), joined with that key and what makes the name (`ro` in the join), so the hub can check the room
 ///   is that owner's and nobody else's. In it only the owner and the admins the owner signed may post: the admin list
 ///   is the circle's own (its generation signed by the owner, as the app checks it: lib/circles/circle.dart), handed
@@ -213,7 +210,7 @@ class Hub {
 
   // --- rooms kept on one relay (federation.dart, FedConfig.roomHome) --------------------------------------------------
   //
-  // Matt, 2026-12-06: someone on another of Uplink's relays saw every member of a circle offline, and what was said in
+  // Someone on another of Uplink's relays saw every member of a circle offline, and what was said in
   // it didn't reach them: a room is on one relay, and each relay held its own. A relay with a rooms' relay passes what
   // its people say of rooms there over the link it keeps with it, and hands them what comes back; the rooms' relay holds
   // each such connection as one of its own ([_GuestSocket]), for the relays it keeps linked and no other.
@@ -392,8 +389,7 @@ class Hub {
     if (list.any((d) => identical(d, e))) return;
     // Told to the handles as one of this relay's own is, with the key it proved where it is when that key is the one
     // its name is made from: its usernames, souls, badges, linked accounts and what it keeps are this relay's to
-    // answer, and what happens for it while connected is told to it over the link (Matt, 2026-12-06: "work to get it
-    // to 100%").
+    // answer, and what happens for it while connected is told to it over the link.
     List<int>? proved;
     if (key is String) {
       try {
@@ -1136,8 +1132,8 @@ class Hub {
   final int maxConnections;
   int _held = 0;
 
-  /// **What is kept is on disk, and memory keeps a few words about each** (audit of 2026-12-11, M13; Matt: "Keep
-  /// packets on disk"). With the store on ([keepHeld]) a packet held or kept by a room is written to it and let go of
+  /// **What is kept is on disk, and memory keeps a few words about each** (audit of 2026-12-11, M13). With the store
+  /// on ([keepHeld]) a packet held or kept by a room is written to it and let go of
   /// here: what stays is when it came, how long it is, its number in the store and who put it there ([_Held], about 150
   /// bytes with the store's own note of where it lies), and the packet is read back as it is handed over. [heldBytes]
   /// and [roomKeepBytes] were counts of memory the service never had (a gigabyte and two, under a 300 MB cap); they are
@@ -1207,17 +1203,15 @@ class Hub {
   /// blob of 256 KB, and this has room to spare. One longer ends the connection before a byte of it is held, and so
   /// does a first message (the hello) of more than 16 KB (ws_door.dart).
   static const maxMessage = 1 << 20;
-  /// A month of what is held for someone away, up to 2,000 packets or 8 MB of them (Matt, 2026-12-04: "allow the relay
-  /// to keep a backlog of messages for up to 30 days and a reasonable file size limit so all messages can be kept in
-  /// sync more cleanly"); a week and 200 packets or 1 MB until then, which a busy account's own copies filled.
+  /// A month of what is held for someone away, up to 2,000 packets or 8 MB of them; a week and 200 packets or 1 MB
+  /// until then, which a busy account's own copies filled.
   static const mailboxFrames = 2000;
   static const mailboxBytes = 8 << 20;
   static const holdFor = Duration(days: 30);
   /// The most in one room for an app that greets each newcomer to the whole room (every app before `one`): each joining
   /// has everyone there say who they are to everyone, the room's size squared in packets, so such an app comes into a
   /// room only while it has fewer than this. One that greets the newcomer alone ([toRoomOne]) comes in up to [roomMost]
-  /// (Matt, 2026-12-09: "Can we set the max connections in one room to a much higher number safely? Some servers can
-  /// easily have 500+ users online at once"; the Break Uplink storm found 64 the most anyone saw online in a circle).
+  /// (the Break Uplink storm found 64 the most anyone saw online in a circle).
   static const maxRoom = 64;
   static const maxRooms = 50000;
   static const maxWatched = 500;
@@ -1230,14 +1224,14 @@ class Hub {
   static const toPeer = 1;
   static const toRoom = 2;
 
-  /// A packet to a room that is kept as well, for whoever joins it later (Matt, 2026-11-18: "I can't see their messages
-  /// in spaces within a circle"): the hub kept nothing of a room, so what was written while a phone was closed came to
+  /// A packet to a room that is kept as well, for whoever joins it later: the hub kept nothing of a room, so what was
+  /// written while a phone was closed came to
   /// it only if a member who had it was in the room when it came back. The app marks a space's words, deletions,
   /// roster and description so ([toRoomKept]); each joining device is handed what is kept, sealed as it came, which
   /// the hub cannot read. Handed on as [toRoom], so nothing on the app's side reads another kind.
   static const toRoomKept = 3;
 
-  /// A reaction to a message in a room (Matt, 2026-11-20: "add reactions after done to spaces and circles"): kept as
+  /// A reaction to a message in a room: kept as
   /// [toRoomKept] is, handed to everyone in the room, and passed on with this first byte so the apps take nothing but a
   /// reaction from it. At most [maxReaction] bytes. The one thing someone who may not post in a read-only room may send
   /// to everyone there: a reaction is no post, and a packet that small carries no message the apps would show.
@@ -2240,7 +2234,7 @@ class Hub {
         waiting.cancel();
         _nonces.remove(number);
         if (passRight) _passWasRight(id as String);
-        // A look, not a coming (Matt, 2026-11-16: "Yes, wake-ups"): a closed app's check, every so often, of whether
+        // A look, not a coming: a closed app's check, every so often, of whether
         // anything is held for it. Told how many, and nothing is handed over or taken, nor the app's own connection
         // replaced: the app gets them when it opens.
         if (hello?['peek'] == true) {

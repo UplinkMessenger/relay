@@ -9,9 +9,7 @@ export 'market_core.dart' show coreFormat;
 import 'market_effects.dart';
 export 'market_form.dart' show formFormat;
 
-/// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart; Matt,
-/// 2026-11-20: "I would like users to be able to develop and submit their own plugins to our plugin marketplace and I'd
-/// like to be able to verify them for the store through a review process").
+/// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart).
 ///
 /// The relay can't import the app, so what the two must agree on is written again here: canonical JSON and the nesting
 /// pass before it, the characters a pack's words may hold, the https and email addresses it may name, the PNG chunks of

@@ -6,7 +6,7 @@ import 'dart:math';
 import 'kept_log.dart' show ownerOnly;
 import 'p256.dart';
 
-/// Waking an app that is closed when something is held for it (Matt, 2026-11-16: "Yes, wake-ups"; Android checks
+/// Waking an app that is closed when something is held for it (Android checks
 /// every fifteen minutes on its own, hub.dart's `peek`): an iPhone says, over its connection, the token Apple gave it
 /// for push notifications, and when a packet is held for it this asks Apple to show "New message".
 ///

@@ -5,8 +5,8 @@ import 'dart:math';
 import 'eip712.dart';
 import 'stardust_v2.dart';
 
-/// Moving Stardust v1's token holders to v2 (the app's docs/stardust_token.md, "v2"; Matt, 2026-12-09: "yes make it
-/// the only ledger"). Each v1 holder's balance, read at one block once v1's bridge is paused, is minted to the same
+/// Moving Stardust v1's token holders to v2 (the app's docs/stardust_token.md, "v2"). Each v1 holder's balance, read
+/// at one block once v1's bridge is paused, is minted to the same
 /// wallet on v2: queued in the relay's stardust_v2.json as its own mints (the relay signs and claims them from its
 /// payer key, and its watcher knows their claims), so nothing on the chain is done by hand and no alarm fires. v1's
 /// tokens stay where they are; v1 is no longer read by the app.

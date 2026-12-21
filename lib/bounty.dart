@@ -5,9 +5,8 @@ import 'dart:io';
 import 'p256.dart';
 import 'sha256.dart';
 
-/// Bounties paid in souls without the admin page (Matt, 2026-11-21: "i want you to pay the bounties for me", then "A
-/// bounty key on the relay"): 50 souls for each bug a tester reported that was fixed, 75 for each idea of theirs that
-/// was built, from the feedback board.
+/// Bounties paid in souls without the admin page: 50 souls for each bug a tester reported that was fixed, 75 for each
+/// idea of theirs that was built, from the feedback board.
 ///
 /// `POST /bounty`, signed by the bounty key alone (its public half is GHOST_BOUNTY_KEY, 33 bytes in hex, from the
 /// relay's environment; its private half stays on the Mac that pays): headers `x-ghost-key`, `x-ghost-time`,

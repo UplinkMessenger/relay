@@ -1,4 +1,4 @@
-/// Hops carried over a link between relays (docs/CIRCLE_RELAYS.md in the app, section 4; Matt, 2026-12-06): most home
+/// Hops carried over a link between relays (docs/CIRCLE_RELAYS.md in the app, section 4): most home
 /// computers can't be dialled, so a circle relay keeps links open outward to the official relays, and a hop reaches it
 /// over one of them. The host opens no port and nobody learns its address.
 ///

@@ -93,8 +93,8 @@ abstract class StardustPause {
   Future<String?> pause();
 }
 
-/// What a transaction sent from here offers for its gas (audit of 2026-12-11, M21; Matt, 2026-12-11: "Middle answer,
-/// 500 gwei"). Before, the payer and the guardian took the highest price and tip any one of the RPCs said, with no
+/// What a transaction sent from here offers for its gas (audit of 2026-12-11, M21). Before, the payer and the
+/// guardian took the highest price and tip any one of the RPCs said, with no
 /// ceiling: one RPC that was wrong, or lied, set the bid, and since a tip is paid in full and Monad bills the whole
 /// gas limit, one transaction could be the key's whole balance.
 ///

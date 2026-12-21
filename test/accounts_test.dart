@@ -13,8 +13,7 @@ import 'package:ghost_relay/sha256.dart';
 import 'package:ghost_relay/texts.dart';
 import 'package:test/test.dart';
 
-/// Uplink accounts on the relay (accounts.dart; Matt, 2026-11-17: "We need to have a way to login to existing accounts.
-/// We might need to add password based authentication as well as SMS verification for verified numbers"): sealed
+/// Uplink accounts on the relay (accounts.dart): sealed
 /// blobs kept by address, found by username, handed over after a texted code where a number is verified, and written
 /// only by the account's own signature.
 final _rnd = Random(7);

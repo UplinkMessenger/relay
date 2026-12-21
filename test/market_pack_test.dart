@@ -1,6 +1,5 @@
-// The relay's copy of what it checks in a plugin pack (lib/market_pack.dart; Matt, 2026-11-20: "I would like users to be
-// able to develop and submit their own plugins to our plugin marketplace and I'd like to be able to verify them for the
-// store through a review process"), held to the same vectors and cases as the app's lib/plugins/pack/, and its lists
+// The relay's copy of what it checks in a plugin pack (lib/market_pack.dart), held to the same vectors and cases as
+// the app's lib/plugins/pack/, and its lists
 // to the app's own, read out of the plugin kit's format.dart (../packages/uplink_plugin_kit/lib/format.dart, since 2026-12-10).
 import 'dart:convert';
 import 'dart:io';

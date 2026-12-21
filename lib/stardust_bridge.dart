@@ -12,8 +12,7 @@ import 'p256.dart';
 import 'secp256k1.dart';
 import 'sha256.dart';
 
-/// Stardust to the chain and back (Matt, 2026-12-08: "I want to find the cheapest network we should run on … it should
-/// be tightly integrated into our system"). The design is the app's docs/stardust_token.md. Its contracts are the
+/// Stardust to the chain and back. The design is the app's docs/stardust_token.md. Its contracts are the
 /// app's contracts/stardust/: an ERC-20 (`Stardust`) and the bridge that mints it (`StardustBridge`), on Monad.
 ///
 /// The app's Stardust stays here, in handles.dart, as it always has: earned and spent without a chain. This is only the
@@ -107,8 +106,7 @@ class StardustBridge {
 
   /// What the souls message would tell [id] here (handles.dart): its Stardust, locks, badges and what it owns, for
   /// `POST /stardust/souls`. Each relay counts Stardust apart, and an app on another of Uplink's relays (the nearest,
-  /// since 0.13.26) asks Uplink's own for it here (Matt, 2026-12-10: "my desktop account says 50 stardust, while the
-  /// phone app is reporting 0"). Null: the route is off.
+  /// since 0.13.26) asks Uplink's own for it here. Null: the route is off.
   Future<Map<String, Object?>> Function(String id)? soulsSaid;
   final DateTime Function() _now;
   final Random _random;
@@ -176,8 +174,7 @@ class StardustBridge {
   final Map<String, int> _frozen = {};
 
   /// The accounts that linked a wallet while [StardustConfig.walletWaitFree] had room: their wallets need not wait
-  /// [StardustConfig.walletWait] (Matt, 2026-12-08: "is it possible to lift the limit for the next 1,000 accounts
-  /// created … so they can start testing today … the account age can stay but the wallet age i mean"). Kept, so one
+  /// [StardustConfig.walletWait]. Kept, so one
   /// stays let off when it links another wallet, and the count never grows past the setting.
   final Set<String> _waitFree = {};
   final Map<String, _Voucher> _vouchers = {};

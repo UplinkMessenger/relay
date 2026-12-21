@@ -10,7 +10,7 @@ import 'package:ghost_relay/pushes.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// Waking a closed app (Matt, 2026-11-16: "Yes, wake-ups"): an Android phone's look at what is held for it, and an
+/// Waking a closed app: an Android phone's look at what is held for it, and an
 /// iPhone's push when something is held for it (hub.dart, pushes.dart).
 
 final _rnd = Random(7);

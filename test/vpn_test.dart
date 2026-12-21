@@ -11,7 +11,7 @@ import 'package:ghost_relay/vpn_lease.dart';
 import 'package:ghost_relay/vpn_node.dart';
 import 'package:test/test.dart';
 
-/// The VPN (Matt, 2026-12-08): a wallet signs each connection, an account a week old, one wallet to an account, 5 GB a
+/// The VPN: a wallet signs each connection, an account a week old, one wallet to an account, 5 GB a
 /// month at 20 Mbit/s, each node so many at once and so much a month; the node trusts the authority's leases alone,
 /// reports what each carried, and drops what has run out.
 class _Person {

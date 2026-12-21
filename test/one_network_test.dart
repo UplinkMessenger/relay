@@ -8,8 +8,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Uplink's relays as one network for everything an install keeps (Matt, 2026-12-06: "after this release goes through
-/// work to get it to 100% then make the deploy across all relays"): on a relay whose rooms are on the box
+/// Uplink's relays as one network for everything an install keeps: on a relay whose rooms are on the box
 /// (GHOST_ROOM_HOME) every `dir` message goes there with them, so usernames, souls, badges, linked accounts and what an
 /// install keeps are the box's, whichever of the relays someone is on, and what happens for them there while they are
 /// connected reaches them where they are.

@@ -1,4 +1,4 @@
-/// The app's usage events, passed on to PostHog (Matt, 2026-12-04: "Close the three leaks"), so PostHog sees the
+/// The app's usage events, passed on to PostHog, so PostHog sees the
 /// relay's address and not the device's. Before this each device sent its events to PostHog itself, under its
 /// username, and PostHog saw the device's network address with every batch.
 ///

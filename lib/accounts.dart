@@ -11,9 +11,7 @@ import 'p256.dart';
 import 'secp256k1.dart';
 import 'sha256.dart';
 
-/// Uplink accounts (Matt, 2026-11-17: "We need to have a way to login to existing accounts. We might need to add password
-/// based authentication as well as SMS verification for verified numbers"; "i also want accounts to be generated based on
-/// ethereum type addresses with a recovery seed we can back up"). The app makes an account from twelve recovery words: an
+/// Uplink accounts. The app makes an account from twelve recovery words: an
 /// Ethereum-style address is its id, and a backup of the Uplink identity is sealed twice on the phone, once with the
 /// password and once with the words (lib/account/account_crypto.dart in the app). This keeps the two sealed blobs, and
 /// can open neither.
@@ -158,7 +156,7 @@ class Accounts {
   static const getsAnHour = 6;
   static const getsForAccountAnHour = 10;
 
-  /// Guesses at an account's password by where they come from (audit of 2026-12-11, M17; Matt: "Count by address").
+  /// Guesses at an account's password by where they come from (audit of 2026-12-11, M17).
   /// Counted by the account alone, ten wrong guesses an hour from anyone locked the owner out, hour after hour. Now
   /// each place (the address the hub counts a connection by) has its own [guessesAnHourAPlace] at an account, and
   /// after [guessWaitAfter] wrong ones in a day waits before the next, twice as long each time ([guessWaitFirst] to
@@ -453,7 +451,7 @@ class Accounts {
 
   /// No device left on the account to approve a new one (and no code checked): the password alone signs in only
   /// after [laterFor], in which any connection under the account's identity is told and can refuse; from then it is
-  /// let in for [laterOpen], and after that the wait starts again (Matt, 2026-12-11: "Allow after a wait"). Kept with
+  /// let in for [laterOpen], and after that the wait starts again. Kept with
   /// the account (`late`), so a restart loses none; the same few at once as [asksAtOnce].
   static const laterFor = Duration(days: 3);
   static const laterOpen = Duration(days: 7);

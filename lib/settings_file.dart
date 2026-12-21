@@ -1,5 +1,4 @@
-/// The relay's settings in a file of its own (Matt, 2026-12-06: "ship a binary with the app people can download and run
-/// which generates a config file with standard values that will connect it to our network"): `relay.env`, one
+/// The relay's settings in a file of its own: `relay.env`, one
 /// `NAME=value` a line as deploy/relay.env.example writes them, read as the relay starts. A variable set in the
 /// environment is taken over the file's, so a service's own settings still win.
 ///

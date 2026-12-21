@@ -357,7 +357,7 @@ void main() {
         [d.maxFile, d.spaceQuota, d.total, d.maxBody, d.maxOp, d.maxOps, d.maxLogBytes, d.spacesPerAddress, d.promisedPerAddress]);
     expect(d.maxLogBytes, 16 << 20);
     expect(d.spacesPerAddress, 20);
-    // Raised with the 50 GB file limit (Matt, 2026-11-17: "Bump the upload limit to 50GB").
+    // Raised with the 50 GB file limit.
     expect(d.maxFile, greaterThanOrEqualTo(50000000000));
     expect(d.promisedPerAddress, greaterThanOrEqualTo(d.maxFile));
     expect(d.roomyQuota, greaterThanOrEqualTo(d.maxFile));

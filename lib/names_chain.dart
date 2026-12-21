@@ -12,8 +12,8 @@ import 'secp256k1.dart';
 import 'sha256.dart';
 import 'stardust_v2.dart';
 
-/// Usernames as records on the chain (Matt, 2026-12-10: "Anyone could look up a username's owner without trusting the
-/// relay"; the app's docs/onchain_usernames.md). The contract is the app's contracts/stardust/src/UplinkNames.sol: a
+/// Usernames as records on the chain (the app's docs/onchain_usernames.md). The contract is the app's
+/// contracts/stardust/src/UplinkNames.sol: a
 /// username's hash to the identity's P-256 key, changed only with that key's own signature. This relay keeps its rules
 /// and pays the gas, from the contract's `registrar`: a key of its own ([NamesChainConfig.registrarKey]), or Stardust
 /// v2's payer key where none is given, which only a testnet takes:
@@ -543,8 +543,8 @@ class RpcNamesChain implements NamesChainRpc {
 
 /// Where the contract is and the rules: from the environment where `GHOST_NAMES_CHAIN_CONTRACT` is set and Stardust
 /// v2 is on (its chain and RPCs are used); null otherwise, and names stay off the chain. What sends is the key in
-/// `GHOST_NAMES_REGISTRAR_KEY_FILE`, else v2's payer key. On Monad's main network it must be a key of its own (Matt,
-/// 2026-12-11; the contracts' audit, M3): without one, or with one that is the payer's or the signer's, names stay off.
+/// `GHOST_NAMES_REGISTRAR_KEY_FILE`, else v2's payer key. On Monad's main network it must be a key of its own (the
+/// contracts' audit, M3): without one, or with one that is the payer's or the signer's, names stay off.
 class NamesChainConfig {
   NamesChainConfig({
     required this.chainId,

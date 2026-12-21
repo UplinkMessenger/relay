@@ -145,7 +145,7 @@ and is taken; set the names again and the keys kept meanwhile are held to again.
 before its signature is checked, and an app refused again within the hour is answered two minutes late, the connection
 open meanwhile (an app from before tries again half a minute after a refusal, for ever; this way it comes back a few
 times an hour), at most 1,000 waiting at once. A closed app's look (`peek`) is held to the same, and Android's
-background check signs v2 as the app does; so does the browser extension (`extension/src/ghost/relay.ts`), from 0.2.2.
+background check signs v2 as the app does; so does the browser extension (`apps/extension/src/ghost/relay.ts`), from 0.2.2.
 
 **Switching v2 on**, in this order: (1) ship builds that sign v2 everywhere (the app on every platform, Android's
 background check, the extension) and wait until most people have them, since from a key's first v2 sign-in on, every

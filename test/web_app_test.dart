@@ -7,8 +7,8 @@ import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/web_app.dart';
 import 'package:test/test.dart';
 
-/// The app in a browser, served by the relay as plain files under `/app/` (lib/web_app.dart; Matt: "the full web
-/// client"): the page and the hub are one address, as a browser needs, and the folder is a folder of files and
+/// The app in a browser, served by the relay as plain files under `/app/` (lib/web_app.dart): the page and the hub
+/// are one address, as a browser needs, and the folder is a folder of files and
 /// nothing more.
 void main() {
   late Directory root;

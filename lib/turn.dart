@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// The media relay a call falls back on when two devices can't reach each other directly (Matt, 2026-11-21:
-/// "Sometimes calls are not negotiating in voice chats and I can't connect to another person, if p2p fails please
-/// connect over voice through the relay").
+/// The media relay a call falls back on when two devices can't reach each other directly.
 ///
 /// A call's sound and picture go device to device (WebRTC, lib/voice/rtc.dart in the app). Where both sit behind
 /// routers that won't let a stranger's packets in (a phone on a mobile network, a strict office or hotel network), no

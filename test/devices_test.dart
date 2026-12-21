@@ -9,8 +9,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// One identity on several devices at once (Matt, 2026-11-18: "I want desktop to be able to run standalone for internal
-/// friends and circles ... even if the desktop is linked"): a phone and its computer both here, each handed what is
+/// One identity on several devices at once: a phone and its computer both here, each handed what is
 /// sent to them, neither putting the other off; a reconnect from the same device still takes its own place.
 
 final _rnd = Random(7);
@@ -285,7 +284,7 @@ void main() {
     expect(heard.where((m) => m['went'] == sam.id), isEmpty);
   });
 
-  // Matt, 2026-11-18: his phone stopped seeing a circle's messages and members once his computer, the same identity,
+  // His phone stopped seeing a circle's messages and members once his computer, the same identity,
   // joined its rooms: a room kept one device a member, so the last to join took the other's place.
   test('in a room, every device of a member is handed what is sent, and a member goes only with their last device', () async {
     final phone = _Install(), desk = _Install.copyOf(phone), friend = _Install();

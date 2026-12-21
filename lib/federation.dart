@@ -113,7 +113,7 @@ class FedConfig {
         }
       }
     }
-    // Relays kept linked all the time (Matt, 2026-12-05: "all relays should talk to each other"): hubs' addresses or
+    // Relays kept linked all the time: hubs' addresses or
     // hosts, commas between, each dialled as this relay starts and again whenever its link is down, never let go for
     // being idle, and pinged, so /mesh says how far each is.
     final keep = <String>[];
@@ -235,8 +235,7 @@ class FedConfig {
   /// them is passed over.
   final List<String> keep;
 
-  /// One username directory for Uplink's official relays (docs/USERNAME_DIRECTORY.md in the app; Matt, 2026-12-06:
-  /// "All official relays should work together in a mesh so usernames are not suffixed"). [dirVia]
+  /// One username directory for Uplink's official relays (docs/USERNAME_DIRECTORY.md in the app). [dirVia]
   /// (`GHOST_DIR_VIA`), a hub's address: the relay that holds this one's usernames; `claim`, `release`, `name` and
   /// `whois` are passed on to it over the link this one keeps with it, and its answers passed back. [dirFor]
   /// (`GHOST_DIR_FOR`): the relays whose people's usernames this one holds, by their hubs' addresses; only these may
@@ -281,8 +280,8 @@ abstract class FedEnd {
   void gone();
 }
 
-/// Relays that talk to each other (docs/OPEN_NETWORK.md, section 4; Matt, 2026-11-22: "I'd like the relays to be able
-/// to talk to each other"): two people whose apps use different relays can be friends and talk, each through their
+/// Relays that talk to each other (docs/OPEN_NETWORK.md, section 4): two people whose apps use different relays can
+/// be friends and talk, each through their
 /// own relay, and the relays pass their sealed packets to each other.
 ///
 /// - **Off does nothing.** With [FedMode.off] (the default) no key is made or read, no record kept or answered, and
@@ -990,8 +989,8 @@ class Federation {
   /// `ownerOfCircleRoom`: the owner of that circle's Files space, by their Uplink id), or '' where no space here says.
   /// Set by bin/relay.dart. A grant names its circle's owner itself, and signs with whatever key it names: before, a
   /// stranger who made a key, called it a room's owner and signed a grant with it stood as a circle relay, took a
-  /// room's places here and kept its real owner's relays out (audit of 2026-12-11, M3; Matt: "The circle's Files
-  /// space"). Now a grant is believed only where the owner it names is the one the Files space is kept for.
+  /// room's places here and kept its real owner's relays out (audit of 2026-12-11, M3). Now a grant is believed only
+  /// where the owner it names is the one the Files space is kept for.
   String Function(String roomHash)? ownerOfRoom;
 
   static const roomOwnerFresh = RoomConnections.roomOwnerFresh;
@@ -3158,8 +3157,7 @@ class Federation {
     // Far past anything a link carries: not a relay that keeps the rules, and nothing more is read from it. What an app
     // says to its own relay goes over the link whole, and back ([roomTo], `roomBack`): up to what the hub reads from an
     // app (Hub.maxMessage), a megabyte. Held to a packet's 64 KB it closed the link under an app's longer words, its
-    // password's backup (Matt, 2026-12-09: "When trying to set a password on a new account it says "The relay server
-    // did not answer.""), dropping every room of that relay's people and answering nothing.
+    // password's backup, dropping every room of that relay's people and answering nothing.
     final most = data is List<int> && data.isNotEmpty && (data[0] == roomOut || data[0] == roomBack) ? roomFrameMost : Hub.maxPacket + 256;
     if ((data is List<int> && data.length > most) || (data is String && data.length > (_publicLink(link) || _circleLink(link) ? publicFrameMost : 65536))) {
       link.socket.close(WebSocketStatus.messageTooBig, 'too big');

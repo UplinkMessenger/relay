@@ -169,7 +169,6 @@ void main() {
     expect(head.headers.contentLength, 100);
   });
 
-  // Matt, 2026-11-25: "Let's stick with 256gb for the onlyGhosts server and leave the rest of them including alpha to 50gb".
   test('OnlyGhosts\' spaces hold 256 GB between them, every other 50 GB', () {
     const d = FilesConfig();
     expect(d.spaceQuota, 50000000000);

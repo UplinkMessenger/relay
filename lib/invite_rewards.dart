@@ -5,8 +5,7 @@ import 'dart:math';
 import 'kept_whole.dart';
 import 'sha256.dart';
 
-/// Stardust for bringing people to Uplink (Matt, 2026-12-08: "we should be able to earn them by running relays or
-/// inviting users. We want to avoid this being able to be gamified"). The design is the app's docs/stardust_token.md.
+/// Stardust for bringing people to Uplink. The design is the app's docs/stardust_token.md.
 ///
 /// Nothing is paid for a sign-up: anyone can make a sign-up. It is paid for a person who goes on using Uplink with
 /// people other than the one who invited them, in two milestones:

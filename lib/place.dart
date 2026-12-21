@@ -1,5 +1,5 @@
-/// Where this relay is, as its keeper says it (Matt, 2026-12-07: "Add our custom relays to the relay map but show them
-/// up as a different icon than a dot"): `GHOST_PLACE` names the city, `GHOST_PLACE_AT` gives its latitude and longitude
+/// Where this relay is, as its keeper says it: `GHOST_PLACE` names the city, `GHOST_PLACE_AT` gives its latitude and
+/// longitude
 /// (`44.06,-121.31`). Said in the hub's hello as `"place": {"city": …, "lat": …, "lon": …}`, so an app that has added this
 /// relay by hand draws it on its relay map. Nothing is looked up anywhere: a relay whose keeper says nothing has no
 /// place, and the app lists it under the map as before.

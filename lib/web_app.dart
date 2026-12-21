@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-/// The app in a browser, handed out as plain files under `/app/` (docs/OPEN_NETWORK.md, part 6; Matt: "the full web
-/// client"). A page may speak only to where it came from, and the hub sends no headers that would let another site's
+/// The app in a browser, handed out as plain files under `/app/` (docs/OPEN_NETWORK.md, part 6). A page may speak
+/// only to where it came from, and the hub sends no headers that would let another site's
 /// page in, so the app's files and the hub have to be one address: the relay serves the folder `flutter build web`
 /// made (the app's `tool/build-web.mjs`), and anyone running a relay can serve the app with it.
 ///
