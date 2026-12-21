@@ -1202,7 +1202,7 @@ void main() {
       // An app reads 1 MiB and refused a longer list all at once, taking nothing from it, while the relay kept adding
       // to it: past some 3,200 withdrawals none reached a device but by a release (review, 2026-11-20). The app's
       // limits now, and the relay's, are the same numbers.
-      final api = File('../lib/market/market_api.dart'), installer = File('../lib/plugins/pack/installed.dart');
+      final api = File('../apps/uplink/lib/market/market_api.dart'), installer = File('../lib/plugins/pack/installed.dart');
       if (api.existsSync() && installer.existsSync()) {
         expect(api.readAsStringSync(), contains('static const int revoked = ${Market.withdrawalsMost ~/ (1024 * 1024)} * 1024 * 1024, revocations = InstalledPlugins.revocationsTaken, retirements = InstalledPlugins.retirementsTaken;'));
         expect(installer.readAsStringSync(), contains('static const int revocationsTaken = ${Market.revocationsMost}, retirementsTaken = ${Market.retirementsMost};'));

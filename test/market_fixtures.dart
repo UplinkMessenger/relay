@@ -347,7 +347,7 @@ const examplePacks = {'bills': billsPack, 'parcels': parcelsPack};
 
 /// The app's own copies, where the branch has them (../test/fixtures/packs, run from relay/).
 Map<String, Uint8List> appFixtures() {
-  final dir = Directory('../test/fixtures/packs');
+  final dir = Directory('../apps/uplink/test/fixtures/packs');
   if (!dir.existsSync()) return const {};
   return {
     for (final f in dir.listSync().whereType<File>().where((f) => f.path.endsWith('.uplinkplugin'))) f.uri.pathSegments.last.replaceAll('.uplinkplugin', ''): f.readAsBytesSync(),

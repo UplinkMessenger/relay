@@ -91,7 +91,7 @@ void main() {
   group('the statement, held to the app\'s vectors', () {
     // The app's test/move_statement_test.dart writes them to ../test/vectors/move_v1.json; read from there where this
     // folder sits in the app's checkout, else from the copy beside this test (test/vectors/move_v1.json).
-    final app = File('../test/vectors/move_v1.json');
+    final app = File('../apps/uplink/test/vectors/move_v1.json');
     final v = jsonDecode((app.existsSync() ? app : File('test/vectors/move_v1.json')).readAsStringSync()) as Map<String, dynamic>;
     final now = DateTime.fromMillisecondsSinceEpoch(v['now'] as int, isUtc: true);
     String hex(List<int> b) => [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
