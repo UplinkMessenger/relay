@@ -388,7 +388,8 @@ void main() {
       }
 
       expect(listOf('reservedPackIds').toSet(), reservedPackIds);
-      expect(reservedPackIds, hasLength(38));
+      expect(reservedPackIds, contains('github'));
+      expect(reservedPackIds, hasLength(39));
       expect(listOf('examplePackIds').toSet(), examplePackIds);
       expect(listOf('reservedDeveloperWords'), reservedDeveloperWords);
       expect(listOf('packHues'), packHues);
