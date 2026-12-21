@@ -72,7 +72,7 @@ String standardSettings({String? publicHub, int port = 8787, DateTime? now}) {
   final when = (now ?? DateTime.now()).toUtc().toIso8601String().substring(0, 10);
   return '''
 # Uplink relay settings, written by `relay init` on $when. One NAME=value a line; lines starting with # are ignored.
-# Every variable the relay reads, and what each does: deploy/relay.env.example in github.com/Satellite-im/uplink-relay.
+# Every variable the relay reads, and what each does: deploy/relay.env.example in github.com/UplinkMessenger/relay.
 # A variable set in the environment is taken over this file's.
 
 # Where it listens. It speaks plain ws:// here: put a web server holding a certificate in front of it (Caddy does this

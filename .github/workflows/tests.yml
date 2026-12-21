@@ -23,8 +23,8 @@ jobs:
       # Exercise the same schema parity tests as the full Uplink checkout.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          repository: UplinkMessenger/uplink-plugin-kit
-          ref: 5e9c1c127eaf8dba8a112cea8fa906b8461debbd
+          repository: UplinkMessenger/plugin-kit
+          ref: b02105c316e431304438f20dddd924044a8ce806
           path: packages/uplink_plugin_kit
           persist-credentials: false
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
