@@ -215,12 +215,21 @@ void main() {
 
     final mine = appFixtures();
     test('are the app\'s test/fixtures/packs byte for byte', () {
-      for (final MapEntry(key: name, value: bytes) in mine.entries) {
-        expect(examplePacks.containsKey(name), isTrue, reason: '$name: a fixture the relay\'s tests don\'t know');
-        expect(utf8.decode(bytes), examplePacks[name], reason: name);
+      // The app also keeps the legacy My Turn pack for migration tests. It lacks the store metadata.
+      expect(mine.keys.toSet(), {...examplePacks.keys, 'myturn'});
+      final myTurn = mine['myturn']!;
+      expect(hexOf(sha256(myTurn)), '87731081073bf68c4e003189a562a8a152695045f10044a245f2703ae80fd196');
+      expect(issues(jsonDecode(utf8.decode(myTurn))), [
+        ('missing', 'icon'),
+        ('missing', 'developer'),
+        ('missing', 'support'),
+      ], reason: 'myturn');
+
+      for (final MapEntry(key: name, value: text) in examplePacks.entries) {
+        final bytes = mine[name]!;
+        expect(utf8.decode(bytes), text, reason: name);
         expect(issues(jsonDecode(utf8.decode(canonicalBytes(jsonDecode(utf8.decode(bytes)))))), [('id_example', 'id')], reason: name);
       }
-      expect(mine.keys.toSet(), examplePacks.keys.toSet());
     }, skip: mine.isEmpty ? '../test/fixtures/packs isn\'t on this branch yet (the app\'s, merged first)' : null);
   });
 
