@@ -34,7 +34,7 @@ import 'hub.dart';
 typedef PeekLookup = Future<List<InternetAddress>> Function(String host);
 
 class Peek {
-  Peek({PeekLookup? lookup, DateTime Function()? now, this.allowPrivate = false})
+  Peek({PeekLookup? lookup, DateTime Function()? now, this.allowPrivate = false, this.timeout = const Duration(seconds: 20)})
       : _lookup = lookup ?? InternetAddress.lookup,
         _now = now ?? DateTime.now;
 
@@ -43,6 +43,9 @@ class Peek {
 
   /// Lets private addresses through (a test's server on this machine); never set by the relay itself.
   final bool allowPrivate;
+
+  /// Hard overall deadline for one preview fetch (redirects and body streaming included).
+  final Duration timeout;
 
   static const mostAMinute = 120, mostAtOnce = 32, mostRedirects = 4;
   static const pageMost = 512 * 1024, pictureMost = 8 << 20;
@@ -92,7 +95,7 @@ class Peek {
       ({int status, String type, Uint8List body})? got;
       var timedOut = false;
       try {
-        got = await fetch(url, picture: picture).timeout(const Duration(seconds: 20));
+        got = await fetch(url, picture: picture).timeout(timeout);
       } on TimeoutException {
         timedOut = true;
       } catch (_) {}
@@ -131,70 +134,109 @@ class Peek {
       (u.scheme == 'https' || u.scheme == 'http') && u.host.isNotEmpty && u.userInfo.isEmpty && (u.port == 443 || u.port == 80) && u.toString().length <= 4096;
 
   /// The page or picture at [url], redirects followed and every hop looked at: its status, type and body. Null where
-  /// it can't be fetched, isn't on the public internet, or isn't what was asked for.
+  /// it can't be fetched, isn't on the public internet, or isn't what was asked for. Throws [TimeoutException] and
+  /// force-closes the underlying client when [timeout] expires so slow-drip servers cannot linger in the background.
   Future<({int status, String type, Uint8List body})?> fetch(Uri url, {required bool picture}) async {
-    var at = url;
-    for (var hop = 0; hop <= mostRedirects; hop++) {
-      if (!_shapeOk(at)) return null;
-      final address = await _publicAddressOf(at.host);
-      if (address == null) return null;
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6)
-        ..userAgent = userAgent
-        ..autoUncompress = true;
-      // To the address looked at, never the name looked up again; TLS still checks the certificate against the name.
-      client.connectionFactory = (uri, proxyHost, proxyPort) async {
-        final task = await Socket.startConnect(address, portFor(uri));
-        if (uri.scheme != 'https') return task;
-        return ConnectionTask.fromSocket(task.socket.then((s) => SecureSocket.secure(s, host: uri.host)), task.cancel);
-      };
-      try {
-        final req = await client.getUrl(at).timeout(const Duration(seconds: 8));
-        req.followRedirects = false;
-        req.headers.set(HttpHeaders.acceptHeader, picture ? 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8' : 'text/html,application/json;q=0.9,*/*;q=0.5');
-        final res = await req.close().timeout(const Duration(seconds: 8));
-        if (res.isRedirect || (res.statusCode >= 300 && res.statusCode < 400)) {
-          final to = res.headers.value(HttpHeaders.locationHeader);
-          await res.drain<void>().catchError((_) {});
-          if (to == null) return null;
-          at = at.resolve(to);
-          continue;
-        }
-        final type = (res.headers.contentType?.mimeType ?? '').toLowerCase();
-        final most = picture ? pictureMost : pageMost;
-        if (picture ? (!type.startsWith('image/') || type.contains('svg')) : !(type.startsWith('text/') || type.contains('json') || type.contains('html') || type.isEmpty)) {
-          await res.drain<void>().catchError((_) {});
-          return picture ? null : (status: HttpStatus.unsupportedMediaType, type: 'text/plain', body: Uint8List(0));
-        }
-        final read = BytesBuilder(copy: false);
-        await for (final piece in res.timeout(const Duration(seconds: 8))) {
-          read.add(piece);
-          if (read.length > most) {
-            // A picture too large is none; a page's head is near its top, so the start of it is enough.
-            if (picture) return null;
-            break;
-          }
-        }
-        var body = read.takeBytes();
-        if (body.length > most) body = Uint8List.sublistView(body, 0, most);
-        final charset = res.headers.contentType?.charset;
-        return (status: res.statusCode, type: picture ? type : '${type.isEmpty ? 'text/plain' : type}; charset=${charset ?? 'utf-8'}', body: body);
-      } finally {
-        client.close(force: true);
-      }
+    final limit = timeout;
+    final elapsed = Stopwatch()..start();
+    Duration remaining(Duration cap) {
+      final left = limit - elapsed.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('peek timed out', limit);
+      return left < cap ? left : cap;
     }
-    return null;
+
+    HttpClient? activeClient;
+    var timedOut = false;
+    final deadline = Timer(limit, () {
+      timedOut = true;
+      activeClient?.close(force: true);
+    });
+    try {
+      var at = url;
+      for (var hop = 0; hop <= mostRedirects; hop++) {
+        if (timedOut || elapsed.elapsed >= limit) throw TimeoutException('peek timed out', limit);
+        if (!_shapeOk(at)) return null;
+        final address = await _publicAddressOf(at.host, timeout: remaining(const Duration(seconds: 5)));
+        if (timedOut || elapsed.elapsed >= limit) throw TimeoutException('peek timed out', limit);
+        if (address == null) return null;
+        final client = HttpClient()
+          ..connectionTimeout = remaining(const Duration(seconds: 6))
+          ..userAgent = userAgent
+          ..autoUncompress = true;
+        activeClient = client;
+        // To the address looked at, never the name looked up again; TLS still checks the certificate against the name.
+        client.connectionFactory = (uri, proxyHost, proxyPort) async {
+          final task = await Socket.startConnect(address, portFor(uri));
+          if (uri.scheme != 'https') return task;
+          return ConnectionTask.fromSocket(task.socket.then((s) => SecureSocket.secure(s, host: uri.host)), task.cancel);
+        };
+        try {
+          final req = await client.getUrl(at).timeout(remaining(const Duration(seconds: 8)));
+          req.followRedirects = false;
+          req.headers.set(HttpHeaders.acceptHeader, picture ? 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8' : 'text/html,application/json;q=0.9,*/*;q=0.5');
+          final res = await req.close().timeout(remaining(const Duration(seconds: 8)));
+          if (res.isRedirect || (res.statusCode >= 300 && res.statusCode < 400)) {
+            final to = res.headers.value(HttpHeaders.locationHeader);
+            if (to == null) return null;
+            at = at.resolve(to);
+            continue;
+          }
+          final type = (res.headers.contentType?.mimeType ?? '').toLowerCase();
+          final most = picture ? pictureMost : pageMost;
+          if (picture ? (!type.startsWith('image/') || type.contains('svg')) : !(type.startsWith('text/') || type.contains('json') || type.contains('html') || type.isEmpty)) {
+            return picture ? null : (status: HttpStatus.unsupportedMediaType, type: 'text/plain', body: Uint8List(0));
+          }
+          final read = BytesBuilder(copy: false);
+          final iter = StreamIterator<List<int>>(res);
+          try {
+            while (await iter.moveNext().timeout(remaining(const Duration(seconds: 8)))) {
+              read.add(iter.current);
+              if (read.length > most) {
+                // A picture too large is none; a page's head is near its top, so the start of it is enough.
+                if (picture) return null;
+                break;
+              }
+              if (timedOut || elapsed.elapsed >= limit) {
+                throw TimeoutException('peek timed out', limit);
+              }
+            }
+          } finally {
+            unawaited(iter.cancel().catchError((_) {}));
+          }
+          if (timedOut || elapsed.elapsed >= limit) {
+            throw TimeoutException('peek timed out', limit);
+          }
+          var body = read.takeBytes();
+          if (body.length > most) body = Uint8List.sublistView(body, 0, most);
+          final charset = res.headers.contentType?.charset;
+          return (status: res.statusCode, type: picture ? type : '${type.isEmpty ? 'text/plain' : type}; charset=${charset ?? 'utf-8'}', body: body);
+        } catch (_) {
+          if (timedOut || elapsed.elapsed >= limit) {
+            throw TimeoutException('peek timed out', limit);
+          }
+          rethrow;
+        } finally {
+          if (identical(activeClient, client)) activeClient = null;
+          client.close(force: true);
+        }
+      }
+      return null;
+    } finally {
+      deadline.cancel();
+      activeClient?.close(force: true);
+      activeClient = null;
+    }
   }
 
   /// The address to fetch from for [host]: the first it names, where every one it names is public; else null.
-  Future<InternetAddress?> _publicAddressOf(String host) async {
+  Future<InternetAddress?> _publicAddressOf(String host, {Duration timeout = const Duration(seconds: 5)}) async {
     final literal = InternetAddress.tryParse(host.startsWith('[') ? host.substring(1, host.length - 1) : host);
     List<InternetAddress> all;
     if (literal != null) {
       all = [literal];
     } else {
       try {
-        all = await _lookup(host).timeout(const Duration(seconds: 5));
+        all = await _lookup(host).timeout(timeout);
       } catch (_) {
         return null;
       }

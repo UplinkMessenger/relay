@@ -735,6 +735,7 @@ class Federation {
     if (on && !_forwardCorrupt) await _forwardLog?.close(standing: _forwardRows.length, all: () => _forwardRows);
     if (on) await homes.close();
     await circleStore?.drain();
+    await publicStore?.drain();
     _closeLinksOnStop();
   }
 
@@ -1348,8 +1349,19 @@ class Federation {
         if (id is int && PublicFrames.asked.contains(t)) _tell(link, {'t': 'chunk-ans', 'id': id, 'a': Answer.full, 'left': 0});
         return;
       }
-      final answer = store.answer(m);
-      if (answer != null) _tell(link, answer);
+      final id = m['id'];
+      bool live() => !_stopped && link.socket.isOpen && _links.contains(link) && link.publicState == 'public';
+      unawaited(() async {
+        Map<String, Object?>? answer;
+        try {
+          answer = await store.answerAsync(m, live: live);
+        } catch (_) {}
+        if (answer != null && live()) {
+          _tell(link, answer);
+        } else if (id is int && PublicFrames.asked.contains(t) && live()) {
+          _tell(link, {'t': 'chunk-ans', 'id': id, 'a': Answer.full, 'left': store.left});
+        }
+      }());
       return;
     }
     if (link.public && t == 'chunk-ans') {

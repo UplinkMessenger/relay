@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'kept_log.dart' show ownerOnly;
+import 'kept_whole.dart' show KeptWhole;
 import 'p256.dart';
 
 /// Waking an app that is closed when something is held for it (Android checks
@@ -20,7 +20,7 @@ import 'p256.dart';
 /// - **Apple's side** needs a key from the Apple Developer account (an APNs .p8 file, its key id, the team id and the
 ///   app's bundle id: [ApnsConfig.fromEnvironment]). Without one nothing is sent and registrations are still kept.
 class Pushes {
-  Pushes({this.dataDir, ApnsConfig? config, this.send, DateTime Function()? now, this.quiet = const Duration(minutes: 1)})
+  Pushes({this.dataDir, ApnsConfig? config, this.send, DateTime Function()? now, this.quiet = const Duration(minutes: 1), this.saveDelay = const Duration(seconds: 2)})
       : config = config ?? const ApnsConfig(),
         _now = now ?? DateTime.now {
     _load();
@@ -29,18 +29,19 @@ class Pushes {
   final Directory? dataDir;
   final ApnsConfig config;
   final Duration quiet;
+  final Duration saveDelay;
   final DateTime Function() _now;
 
   /// Sends one notification to a token; Apple's by default ([Apns.send]). A test gives its own.
   final Future<bool> Function(String token, bool sandbox)? send;
 
   /// `install|device` -> its token (a key from before devices, the install alone, is read as `install|`).
-  final Map<String, ({String token, bool sandbox, String day})> _tokens = {};
+  final Map<String, _PushToken> _tokens = {};
 
   // Keep the disk format unchanged. Each install has at most devicesMost current keys.
   final Map<String, List<String>> _devices = {};
 
-  void _put(String key, ({String token, bool sandbox, String day}) value) {
+  void _put(String key, _PushToken value) {
     if (!_tokens.containsKey(key)) (_devices[_idOf(key)] ??= []).add(key);
     _tokens[key] = value;
   }
@@ -70,54 +71,68 @@ class Pushes {
     final f = _file;
     if (f == null || !f.existsSync()) return;
     try {
-      final j = jsonDecode(f.readAsStringSync()) as Map;
+      final j = KeptWhole.read(f) as Map;
       for (final e in j.entries) {
         final v = e.value as Map;
         final key = '${e.key}';
-        _put(key.contains('|') ? key : _key(key, ''), (token: '${v['t']}', sandbox: v['s'] == true, day: '${v['d']}'));
+        _put(key.contains('|') ? key : _key(key, ''), _PushToken(token: '${v['t']}', sandbox: v['s'] == true, day: '${v['d']}'));
       }
     } catch (_) {}
   }
 
-  /// Writes every token to a file beside and renames it over: at once, and then at most every two seconds, so many
-  /// changes are one write (audit of 2026-12-11, L13: the whole file was written again, on the relay's one thread, each time
-  /// anyone said a token), and readable by the relay's user alone (L23). [flush] writes what waits now, for stopping.
+  /// Writes every token off the relay isolate via [KeptWhole.soon] (atomic temp-file write + rename, owner-only): at
+  /// once when nothing was written lately, else coalesced after [saveDelay]. [flush] writes synchronously for shutdown
+  /// or tests and invalidates any in-flight background write so stale state never overwrites newer state.
   void _save() {
-    if (_file == null) return;
-    // At once where nothing was written lately; else once, two seconds on.
-    final last = _saved;
-    if (last == null || _now().difference(last).abs() >= const Duration(seconds: 2)) {
-      _dirty = true;
-      return flush();
-    }
+    if (_whole == null || _closing) return;
     _dirty = true;
-    _saver ??= Timer(const Duration(seconds: 2), flush);
+    _generation++;
+    final last = _saved;
+    if (last == null || _now().difference(last).abs() >= saveDelay) {
+      return _saveAsync();
+    }
+    _saver ??= Timer(saveDelay, _saveAsync);
   }
 
+  void _saveAsync() {
+    _saver?.cancel();
+    _saver = null;
+    final whole = _whole;
+    if (whole == null || !_dirty || _closing) return;
+    _saved = _now();
+    final at = _generation;
+    unawaited(whole.soon(() => _tokens, done: () {
+      if (at == _generation) _dirty = false;
+      _degraded = false;
+    }));
+  }
+
+  late final KeptWhole? _whole = _file == null ? null : KeptWhole(_file!);
   Timer? _saver;
   DateTime? _saved;
   bool _dirty = false;
+  int _generation = 0;
 
-  bool degraded = false;
+  bool _degraded = false;
+  bool get degraded => _degraded || (_whole?.degraded ?? false);
   bool _closing = false;
+
+  /// Waits for any background write in flight to finish.
+  Future<void> settled() => _whole?.settled() ?? Future.value();
 
   void flush({bool closing = false}) {
     if (closing) _closing = true;
-    final f = _file;
+    final whole = _whole;
     _saver?.cancel();
     _saver = null;
-    if (f == null || !_dirty) return;
+    if (whole == null || (!_dirty && !whole.waiting)) return;
     _dirty = false;
     _saved = _now();
-    try {
-      f.parent.createSync(recursive: true);
-      final temp = ownerOnly(File('${f.path}.new'))..writeAsStringSync(jsonEncode({for (final e in _tokens.entries) e.key: {'t': e.value.token, 's': e.value.sandbox, 'd': e.value.day}}));
-      temp.renameSync(f.path);
-      degraded = false;
-    } catch (e) {
-      degraded = _dirty = true;
-      if (!_closing) _saver ??= Timer(const Duration(seconds: 5), flush);
-      stderr.writeln('relay: pushes.json could not be written (${'$e'.split('\n').first})');
+    if (whole.now(_tokens)) {
+      _degraded = false;
+    } else {
+      _degraded = _dirty = true;
+      if (!_closing) _saver ??= Timer(const Duration(seconds: 5), _saveAsync);
     }
   }
 
@@ -146,7 +161,7 @@ class Pushes {
           return;
         }
       }
-      _put(key, (token: token, sandbox: what['sandbox'] == true, day: _now().toIso8601String().substring(0, 10)));
+      _put(key, _PushToken(token: token, sandbox: what['sandbox'] == true, day: _now().toIso8601String().substring(0, 10)));
     } else {
       _forget(key);
     }
@@ -213,6 +228,19 @@ class Pushes {
       failed++;
     }
   }
+}
+
+/// One device's push token entry, deeply immutable so [KeptWhole.soon] sends it to a worker isolate without copying
+/// nested maps on the relay isolate.
+@pragma('vm:deeply-immutable')
+final class _PushToken {
+  const _PushToken({required this.token, required this.sandbox, required this.day});
+
+  final String token;
+  final bool sandbox;
+  final String day;
+
+  Map<String, Object> toJson() => {'t': token, 's': sandbox, 'd': day};
 }
 
 /// Apple's push service: what is needed to speak to it (from the environment on the server).

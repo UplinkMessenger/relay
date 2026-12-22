@@ -1161,26 +1161,131 @@ String _hidden(String word) {
   return c.length <= 2 ? word : '${String.fromCharCode(c.first)}${'*' * (c.length - 2)}${String.fromCharCode(c.last)}';
 }
 
-/// One of a space's own words or phrases, read as a message's are.
-String? _ownFound(_Read r, String phrase) {
-  final w = [for (final x in _read(phrase).tokens) x.forms[0].s];
-  if (w.isEmpty) return null;
-  final own = [for (final p in w) _Text(p)];
-  final seqs = [r.tokens, if (r.alt != null) r.alt!];
-  if (w.length == 1) {
-    final found = seqs.any((seq) => seq.any((x) => x.forms.any((f) => _isWord(f, own[0], _lex.suffixes))));
-    return found ? _hidden(w[0]) : null;
-  }
-  for (final seq in seqs) {
-    for (var i = 0; i + w.length <= seq.length; i++) {
-      var all = true;
-      for (var k = 0; k < w.length && all; k++) {
-        all = seq[i + k].forms.any((f) => _isWord(f, own[k], const []));
+/// Value key for caching compiled custom word lists without using [Expando] (which rejects `const` objects).
+class _WordListKey {
+  _WordListKey(this.words) : hashCode = Object.hashAll(words);
+  final List<String> words;
+  @override
+  final int hashCode;
+
+  @override
+  bool operator ==(Object other) => other is _WordListKey && (identical(other.words, words) || _sameList(other.words, words));
+}
+
+/// One compiled custom word or phrase from [AutomodRules.hold] or [AutomodRules.block].
+class _OwnWord {
+  _OwnWord(this.index, this.terms, this.label, this.flatRuns, this.flatLabel)
+      : firstUnit = terms[0].unit,
+        isSingle = terms.length == 1;
+  final int index;
+  final List<_Text> terms;
+  final String label;
+  final int firstUnit;
+  final bool isSingle;
+  final _Runs flatRuns;
+  final String flatLabel;
+}
+
+/// Compiled representation of a space's custom word list, indexed by first UTF-16 unit for message checks and keeping
+/// precomputed flattened runs for name checks.
+class _OwnList {
+  _OwnList._(this.key, this.entries, this.byUnit);
+
+  factory _OwnList.compile(_WordListKey key) {
+    final entries = <_OwnWord>[];
+    final byUnit = <int, List<_OwnWord>>{};
+    for (final phrase in key.words) {
+      final w = [for (final x in _read(phrase).tokens) x.forms[0].s];
+      if (w.isEmpty) continue;
+      final terms = [for (final p in w) _Text(p)];
+      final String label;
+      final _Runs flatRuns;
+      final String flatLabel;
+      if (w.length == 1) {
+        label = flatLabel = _hidden(w[0]);
+        flatRuns = terms[0].runs;
+      } else {
+        label = w.join(' ');
+        final flat = w.join();
+        flatRuns = _runsOf(flat);
+        flatLabel = _hidden(flat);
       }
-      if (all) return w.join(' ');
+      final own = _OwnWord(entries.length, terms, label, flatRuns, flatLabel);
+      entries.add(own);
+      (byUnit[own.firstUnit] ??= []).add(own);
+    }
+    return _OwnList._(key, entries, byUnit);
+  }
+
+  static final empty = _OwnList._(_WordListKey(const []), const [], const {});
+
+  final _WordListKey key;
+  final List<_OwnWord> entries;
+  final Map<int, List<_OwnWord>> byUnit;
+}
+
+const _ownCacheMost = 32;
+final Map<_WordListKey, _OwnList> _ownCache = {};
+_OwnList? _mruOwn;
+
+/// Compiled custom word list, cached in a bounded LRU map keyed by list contents.
+_OwnList _ownList(List<String> words) {
+  if (words.isEmpty) return _OwnList.empty;
+  final probe = _WordListKey(words);
+  final hit = _ownCache[probe];
+  if (hit != null) {
+    if (!identical(hit, _mruOwn)) {
+      _ownCache.remove(hit.key);
+      _ownCache[hit.key] = hit;
+      _mruOwn = hit;
+    }
+    return hit;
+  }
+  final key = _WordListKey(List<String>.of(words, growable: false));
+  final compiled = _OwnList.compile(key);
+  if (_ownCache.length >= _ownCacheMost) _ownCache.remove(_ownCache.keys.first);
+  _ownCache[key] = compiled;
+  _mruOwn = compiled;
+  return compiled;
+}
+
+/// Emits every custom word/phrase in [list] found in [r], preserving [list]'s original order and duplicates.
+void _ownMatches(_Read r, _OwnList list, int severity, void Function(String category, int severity, String match) add) {
+  if (list.entries.isEmpty) return;
+  Set<int>? hits;
+  void look(List<_Word> seq) {
+    for (var i = 0; i < seq.length; i++) {
+      for (final f in seq[i].forms) {
+        if (f.allowed) continue;
+        final bucket = list.byUnit[f.s.codeUnitAt(0)];
+        if (bucket == null) continue;
+        for (final own in bucket) {
+          if (hits != null && hits!.contains(own.index)) continue;
+          if (own.isSingle) {
+            if (_isWord(f, own.terms[0], _lex.suffixes)) (hits ??= {}).add(own.index);
+          } else if (i + own.terms.length <= seq.length && _isWord(f, own.terms[0], const [])) {
+            var all = true;
+            for (var k = 1; k < own.terms.length && all; k++) {
+              all = seq[i + k].forms.any((g) => _isWord(g, own.terms[k], const []));
+            }
+            if (all) (hits ??= {}).add(own.index);
+          }
+        }
+      }
     }
   }
-  return null;
+
+  look(r.tokens);
+  if (r.alt != null) look(r.alt!);
+  if (hits == null) return;
+  if (hits!.length == 1) {
+    add('custom', severity, list.entries[hits!.first].label);
+    return;
+  }
+  final ordered = hits!.toList()..sort();
+  for (final idx in ordered) {
+    add('custom', severity, list.entries[idx].label);
+  }
 }
 
 /// What becomes of [text] under [rules].
@@ -1222,12 +1327,8 @@ AutomodVerdict _checked(_Read r, AutomodRules rules) {
     if (tok.s.runes.length >= 2) seen[tok.s] = (seen[tok.s] ?? 0) + 1;
   }
   if (seen.values.any((n) => n >= _lex.repeat)) add('spam', 2, 'repeat');
-  for (final (words, severity) in [(rules.hold, 3), (rules.block, 4)]) {
-    for (final w in words) {
-      final m = _ownFound(r, w);
-      if (m != null) add('custom', severity, m);
-    }
-  }
+  if (rules.hold.isNotEmpty) _ownMatches(r, _ownList(rules.hold), 3, add);
+  if (rules.block.isNotEmpty) _ownMatches(r, _ownList(rules.block), 4, add);
   // Abuse aimed at someone ("you", "ur", an @mention) weighs one more, up to held.
   if (r.mentions > 0 || plain.any((t) => _lex.you.contains(t.s))) {
     for (var i = 0; i < reasons.length; i++) {
@@ -1326,11 +1427,10 @@ AutomodNameVerdict _nameChecked(_Read r, AutomodRules rules) {
       }
     }
   }
-  for (final w in rules.block) {
-    final flat = _read(w).tokens.map((x) => x.forms[0].s).join();
-    if (flat.isEmpty) continue;
-    final runs = _runsOf(flat);
-    if (forms.any((f) => _holds(f, runs))) return AutomodNameVerdict(false, 'custom', _hidden(flat));
+  if (rules.block.isNotEmpty) {
+    for (final own in _ownList(rules.block).entries) {
+      if (forms.any((f) => _holds(f, own.flatRuns))) return AutomodNameVerdict(false, 'custom', own.flatLabel);
+    }
   }
   return fine;
 }

@@ -84,12 +84,13 @@ void main() {
     expect(attempts,11);
   });
 
-  test('failing push persistence keeps the change dirty until a successful retry', () {
+  test('failing push persistence keeps the change dirty until a successful retry', () async {
     final dir = Directory.systemTemp.createTempSync('relay-push-');
     addTearDown(() => dir.deleteSync(recursive:true));
     final p = Pushes(dataDir: dir);
     final blocker = Directory('${dir.path}/pushes.json')..createSync();
     p.said('device',{'apns':'ab' * 32});
+    await p.settled();
     expect(p.degraded,isTrue);
     blocker.deleteSync();
     p.flush();
@@ -159,6 +160,7 @@ void main() {
     b.ws.add(jsonEncode({'push': {'apns': 'ab' * 32, 'sandbox': true}}));
     expect(await answer.timeout(const Duration(seconds: 3)), {'push': true});
     expect(pushes.registered, 1);
+    await pushes.settled();
     expect(Pushes(dataDir: dir).registered, 1, reason: 'kept in pushes.json');
     await b.ws.close();
     await _settle();
@@ -202,7 +204,7 @@ void main() {
     expect(sent, [('bb' * 32, false)], reason: 'the one still signed in is woken, the wiped one not');
   });
 
-  test('tokens kept before devices are read as the install\'s, and the same phone saying its device takes that one\'s place', () {
+  test('tokens kept before devices are read as the install\'s, and the same phone saying its device takes that one\'s place', () async {
     final old = Directory.systemTemp.createTempSync('ghost-pushes-old');
     addTearDown(() => old.deleteSync(recursive: true));
     File('${old.path}/pushes.json').writeAsStringSync(jsonEncode({'x': {'t': 'cc' * 32, 's': true, 'd': '2026-11-20'}}));
@@ -217,6 +219,7 @@ void main() {
     // The same iPhone, updated, says which device it is: one token, not two.
     p.said('x', {'apns': 'cc' * 32, 'sandbox': true}, device: 'phone');
     expect(p.registered, 1);
+    await p.settled();
     // An app from before devices forgetting its token takes the install's own, as it always did.
     final q = Pushes(send: (_, _) async => true);
     q.said('y', {'apns': 'dd' * 32});

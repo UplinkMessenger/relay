@@ -114,6 +114,7 @@ class HeldStore {
   bool _closed = false;
   bool _broken = false;
   bool _loaded = false;
+  Set<int>? _loadingDrops;
 
   /// When the hub that last stopped cleanly had started, where it said so as it stopped ([close]); null after a crash,
   /// or where the store is new. Read once, by [load].
@@ -152,10 +153,11 @@ class HeldStore {
   /// but its packet ([StoredHeld.frame] is empty; [StoredHeld.length] and [StoredHeld.first] say how long it is and
   /// its first byte): the hub's way, so a start never has every packet in memory at once (a segment is read, looked
   /// through and let go before the next). Without [items] nothing is given back at all, only where each thing is
-  /// is learnt: [each] then says them one at a time, so not even a list of them all stands in memory.
-  List<StoredHeld> load({bool frames = true, bool items = true}) => _load(frames, items);
+  /// is learnt: [onItem] visits every surviving record in the same single disk pass (newest segments first, each live
+  /// record once), avoiding a second read of every segment via [each].
+  List<StoredHeld> load({bool frames = true, bool items = true, void Function(StoredHeld item)? onItem}) => _load(frames, items, onItem);
 
-  List<StoredHeld> _load(bool frames, bool wanted) {
+  List<StoredHeld> _load(bool frames, bool wanted, void Function(StoredHeld item)? onItem) {
     _loaded = true;
     try {
       dir.createSync(recursive: true);
@@ -181,30 +183,58 @@ class HeldStore {
       if (f is File && m != null) found.add(int.parse(m.group(1)!));
     }
     found.sort();
-    for (final seg in found) {
-      Uint8List bytes;
-      try {
-        bytes = _segFile(seg).readAsBytesSync();
-      } catch (_) {
-        incomplete();
-        bytes = Uint8List(0);
-      }
-      _segBytes[seg] = bytes.length;
-      _segLive[seg] = 0;
-      final end = _replay(bytes, frames, (seq, item, off, size) {
-        if (seq >= _next) _next = seq + 1;
-        _forget(seq);
-        items.remove(seq);
-        if (item != null) {
-          _noteAge(seg, item.at);
-          _stand(seq, seg, off, size);
-          if (wanted) items[seq] = item;
-        }
-      });
-      if (end != bytes.length || end == 0) incomplete();
-    }
     _cur = (found.isEmpty ? 0 : found.last) + 1;
     _startSegment();
+    // Read newest segments first so drops and compacted copies in newer segments decide each record's fate before
+    // older segments are visited, letting [onItem] run in a single disk pass over every segment.
+    final dropped = <int>{};
+    _loadingDrops = dropped;
+    try {
+      for (final seg in found.reversed) {
+        Uint8List bytes;
+        try {
+          bytes = _segFile(seg).readAsBytesSync();
+        } catch (_) {
+          incomplete();
+          bytes = Uint8List(0);
+        }
+        _segBytes[seg] = bytes.length;
+        _segLive[seg] = 0;
+        final segItems = (wanted || onItem != null) ? <int, StoredHeld>{} : null;
+        final segDrops = <int>{};
+        final end = _replay(bytes, frames, (seq, item, off, size) {
+          if (seq >= _next) _next = seq + 1;
+          if (item == null) {
+            final at = _live[seq];
+            if (at != null && _segOf(at) == seg) {
+              _forget(seq);
+              segItems?.remove(seq);
+            }
+            segDrops.add(seq);
+          } else {
+            _noteAge(seg, item.at);
+            segDrops.remove(seq);
+            final at = _live[seq];
+            final newer = (dropped.isNotEmpty && dropped.contains(seq)) || (at != null && _segOf(at) != seg);
+            if (!newer) {
+              if (at != null) _forget(seq);
+              _stand(seq, seg, off, size);
+              if (segItems != null && _live.containsKey(seq)) segItems[seq] = item;
+            }
+          }
+        });
+        if (end != bytes.length || end == 0) incomplete();
+        if (segDrops.isNotEmpty) dropped.addAll(segDrops);
+        if (segItems != null) {
+          for (final e in segItems.entries) {
+            if (wanted) items[e.key] = e.value;
+            onItem?.call(e.value);
+          }
+        }
+      }
+    } finally {
+      _loadingDrops = null;
+    }
     final out = items.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
     return out;
   }
@@ -437,6 +467,7 @@ class HeldStore {
   /// [seq] is gone: handed over, expired, or pushed out.
   void drop(int seq) {
     if (seq <= 0 || !_live.containsKey(seq)) return;
+    _loadingDrops?.add(seq);
     _forget(seq);
     _unwritten.remove(seq);
     if (_writing) _enqueue(_encode(_drop, seq, null));
@@ -645,8 +676,9 @@ class HeldStore {
   /// CRC-32 (the one zip and PNG use) of [bytes].
   static int crc32(List<int> bytes) {
     var c = 0xFFFFFFFF;
-    for (final b in bytes) {
-      c = _table[(c ^ b) & 0xFF] ^ (c >> 8);
+    final t = _table;
+    for (var i = 0; i < bytes.length; i++) {
+      c = t[(c ^ bytes[i]) & 0xFF] ^ (c >> 8);
     }
     return (c ^ 0xFFFFFFFF) & 0xFFFFFFFF;
   }

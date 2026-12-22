@@ -82,6 +82,25 @@ void main() {
     expect((await call('DELETE', '/files/$space', as: owner)).status, HttpStatus.ok);
   });
 
+  test('a space opened again before the removed one\'s last save has ended keeps its folder', () async {
+    await relay.stop();
+    relay = Relay(files: Files(dir: Directory('${dir.path}/files'), now: () => now, saveDelay: Duration.zero));
+    port = await relay.start(port: 0);
+    final open = json({'owner': owner.keyHex});
+    expect((await call('PUT', '/files/$space', as: owner, body: open)).status, HttpStatus.created);
+    // The file the save goes to is a pipe, which holds the save up until something reads it.
+    final pipe = '${dir.path}/pipe';
+    expect((await Process.run('mkfifo', [pipe])).exitCode, 0);
+    expect((await Process.run('ln', [pipe, '${dir.path}/files/$space/meta.json.async.tmp'])).exitCode, 0);
+    expect((await call('POST', '/files/$space/log', as: owner, body: [1])).status, HttpStatus.ok);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect((await call('DELETE', '/files/$space', as: owner)).status, HttpStatus.ok);
+    expect((await call('PUT', '/files/$space', as: owner, body: open)).status, HttpStatus.created);
+    await File(pipe).readAsBytes();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(File('${dir.path}/files/$space/meta.json').existsSync(), isTrue);
+  }, testOn: '!windows');
+
   test('a space\'s log counts against its room, and is refused once it is full', () async {
     await relay.stop();
     await boot(config: const FilesConfig(spaceQuota: 4000));

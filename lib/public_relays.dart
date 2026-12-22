@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -577,10 +578,16 @@ class PublicStore {
     d.createSync(recursive: true);
     for (final f in d.listSync(recursive: true).whereType<File>()) {
       final rel = f.path.substring(d.path.length + 1).split(Platform.pathSeparator);
-      if (rel.length == 2 && _hex64.hasMatch(rel[0]) && _hex64.hasMatch(rel[1])) {
-        final n = f.lengthSync();
-        _sizes['${rel[0]}/${rel[1]}'] = n;
-        used += n;
+      if (rel.length == 2 && _hex64.hasMatch(rel[0])) {
+        if (_hex64.hasMatch(rel[1])) {
+          final n = f.lengthSync();
+          _sizes['${rel[0]}/${rel[1]}'] = n;
+          used += n;
+        } else if (rel[1].endsWith('.part')) {
+          try {
+            f.deleteSync();
+          } catch (_) {}
+        }
       }
     }
   }
@@ -592,18 +599,188 @@ class PublicStore {
   final Directory? dir;
   final DateTime Function() _now;
 
-  /// What the public share has left.
-  int get left => max(0, capacity - used);
+  /// What the public share has left, less bytes reserved by in-flight async puts.
+  int get left => max(0, capacity - used - _reservedBytes);
 
   static const keepCopiesFor = Duration(days: 30);
   static const mostChunk = 2 << 20;
   static const mostCopy = 128 << 10;
+  static const _maxChunkBase64 = ((mostChunk + 2) ~/ 3) * 4;
+  static const _memIsolateThreshold = 64 << 10;
 
   int used = 0;
+  int _reservedBytes = 0;
+  final _jobs = <(String, String), Future<Map<String, Object?>?>>{};
   final Map<String, int> _sizes = {};
   final Map<String, Uint8List> _mem = {};
   final Map<String, List<({int at, Uint8List frame})>> _copies = {};
   final List<({String name, int at, int size})> _copyOrder = [];
+
+  /// Waits for all in-flight [answerAsync] chunk jobs to finish.
+  Future<void> drain() async {
+    while (_jobs.isNotEmpty) {
+      await Future.wait(_jobs.values.toList());
+    }
+  }
+
+  static Future<String?> _readChunk(String path) => Isolate.run(() {
+        final f = File(path);
+        return f.existsSync() ? base64Encode(f.readAsBytesSync()) : null;
+      });
+
+  static Future<String> _encodeChunk(Uint8List bytes) => Isolate.run(() => base64Encode(bytes));
+
+  static Future<Uint8List?> _decodeChunk(String payload, int length, String hash) => Isolate.run(() {
+        try {
+          final bytes = base64Decode(payload);
+          if (bytes.length != length || hexOf(sha256(bytes)) != hash) return null;
+          return bytes;
+        } catch (_) {
+          return null;
+        }
+      });
+
+  static Future<bool> _stageChunk(String path, String payload, int length, String hash) => Isolate.run(() {
+        try {
+          final bytes = base64Decode(payload);
+          if (bytes.length != length || hexOf(sha256(bytes)) != hash) return false;
+          final part = File(path);
+          part.parent.createSync(recursive: true);
+          part.writeAsBytesSync(bytes, flush: true);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      });
+
+  static Future<bool> _verifyChunk(String payload, int length, String hash, {String? existingPath}) => Isolate.run(() {
+        try {
+          final bytes = base64Decode(payload);
+          if (bytes.length != length || hexOf(sha256(bytes)) != hash) return false;
+          if (existingPath != null) {
+            final f = File(existingPath);
+            if (!f.existsSync() || f.lengthSync() != length || hexOf(sha256(f.readAsBytesSync())) != hash) return false;
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      });
+
+  /// Asynchronous counterpart to [answer] that offloads base64 decode/encode, SHA-256 verification, and disk I/O for
+  /// `chunk-put` and `chunk-get` to a worker isolate while preserving capacity reservation and exact wire format.
+  Future<Map<String, Object?>?> answerAsync(Map frame, {bool Function()? live}) async {
+    final t = frame['t'];
+    final id = frame['id'];
+    if (!PublicFrames.asked.contains(t) || id is! int) return null;
+    if (t != 'chunk-put' && t != 'chunk-get' && t != 'chunk-del') return answer(frame);
+    Map<String, Object?> out(String a, [Map<String, Object?> more = const {}]) => {'t': 'chunk-ans', 'id': id, 'a': a, ...more};
+    final room = frame['room'], hash = frame['hash'];
+    if (room is! String || !_hex64.hasMatch(room)) return out(Answer.gone);
+    if (t == 'chunk-del') {
+      if (hash is! String || !_hex64.hasMatch(hash)) return out(Answer.ok, {'left': left});
+      final key = (room, hash);
+      if (_jobs[key] != null || _jobs.length >= 4) return out(Answer.full, {'left': left});
+      return answer(frame);
+    }
+    if (hash is! String || !_hex64.hasMatch(hash)) return out(Answer.gone);
+    final key = (room, hash);
+    final k = '$room/$hash';
+    bool current() => live?.call() ?? true;
+    if (t == 'chunk-get') {
+      // A read waits its turn: any answer but the chunk says it was lost, and [Placer.lost] then takes the relay's
+      // standing and places all it held again. All that waits is the small frame that asked.
+      while (_jobs[key] != null || _jobs.length >= 4) {
+        await Future.any(_jobs.values);
+        if (!current()) return out(Answer.gone);
+      }
+    } else if (_jobs[key] != null || _jobs.length >= 4) {
+      return out(Answer.full, {'left': left});
+    }
+    Future<Map<String, Object?>?> run() async {
+      final d = dir;
+      final file = d == null ? null : File('${d.path}/$room/$hash');
+      final part = file == null ? null : File('${file.path}.part');
+      try {
+        if (t == 'chunk-get') {
+          if (!_sizes.containsKey(k)) return out(Answer.gone);
+          if (file == null) {
+            final b = _mem[k];
+            if (b == null) return out(Answer.gone);
+            final encoded = b.length >= _memIsolateThreshold ? await _encodeChunk(b) : base64Encode(b);
+            return current() && _sizes.containsKey(k) ? out(Answer.ok, {'bytes': encoded}) : out(Answer.gone);
+          }
+          final encoded = await _readChunk(file.path);
+          return encoded != null && current() && _sizes.containsKey(k) ? out(Answer.ok, {'bytes': encoded}) : out(Answer.gone);
+        }
+        final data = frame['bytes'];
+        if (data is! String || data.length % 4 != 0 || data.length > _maxChunkBase64) return out(Answer.gone);
+        final n = data.isEmpty ? 0 : (data.length ~/ 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+        if (n < 0 || n > mostChunk) return out(Answer.gone);
+        if (_sizes.containsKey(k)) {
+          final bool valid;
+          if (file == null && n < _memIsolateThreshold) {
+            try {
+              final b = base64Decode(data);
+              valid = b.length == n && hexOf(sha256(b)) == hash;
+            } catch (_) {
+              return out(Answer.gone);
+            }
+          } else {
+            valid = await _verifyChunk(data, n, hash, existingPath: file?.path);
+          }
+          if (!valid) return out(Answer.gone);
+          return current() && _sizes.containsKey(k) ? out(Answer.ok, {'left': left}) : out(Answer.full, {'left': left});
+        }
+        if (used + _reservedBytes + n > capacity) return out(Answer.full, {'left': left});
+        _reservedBytes += n;
+        Uint8List? memBytes;
+        try {
+          if (part != null) {
+            if (!await _stageChunk(part.path, data, n, hash)) return out(Answer.gone);
+          } else if (n >= _memIsolateThreshold) {
+            memBytes = await _decodeChunk(data, n, hash);
+            if (memBytes == null) return out(Answer.gone);
+          } else {
+            try {
+              final b = base64Decode(data);
+              if (b.length != n || hexOf(sha256(b)) != hash) return out(Answer.gone);
+              memBytes = b;
+            } catch (_) {
+              return out(Answer.gone);
+            }
+          }
+        } finally {
+          _reservedBytes -= n;
+        }
+        if (!current()) return out(Answer.full, {'left': left});
+        if (_sizes.containsKey(k)) return out(Answer.ok, {'left': left});
+        if (used + _reservedBytes + n > capacity) return out(Answer.full, {'left': left});
+        if (file != null && part != null) {
+          part.renameSync(file.path);
+        } else {
+          _mem[k] = memBytes!;
+        }
+        _sizes[k] = n;
+        used += n;
+        return out(Answer.ok, {'left': left});
+      } catch (_) {
+        return out(Answer.gone);
+      } finally {
+        if (t == 'chunk-put' && part != null) {
+          try {
+            if (part.existsSync()) part.deleteSync();
+          } catch (_) {}
+        }
+      }
+    }
+
+    try {
+      return await (_jobs[key] = run());
+    } finally {
+      _jobs.remove(key);
+    }
+  }
 
   /// What was kept for everyone, for the dashboard's line: chunks and copies, and bytes in all.
   ({int chunks, int copies, int bytes}) get counts => (chunks: _sizes.length, copies: _copyOrder.length, bytes: used);
@@ -638,7 +815,7 @@ class PublicStore {
         if (hash is! String || !_hex64.hasMatch(hash) || bytes == null || bytes.length > mostChunk || hexOf(sha256(bytes)) != hash) return out(Answer.gone);
         final k = '$room/$hash';
         if (_sizes.containsKey(k)) return out(Answer.ok, {'left': left});
-        if (used + bytes.length > capacity) return out(Answer.full, {'left': left});
+        if (used + _reservedBytes + bytes.length > capacity) return out(Answer.full, {'left': left});
         _write(k, room, hash, bytes);
         return out(Answer.ok, {'left': left});
       case 'chunk-get':
@@ -657,10 +834,10 @@ class PublicStore {
         final at = frame['at'], bytes = bytesOf(frame['frame']);
         if (name is! String || !_hex64.hasMatch(name) || at is! int || bytes == null || bytes.length > mostCopy) return out(Answer.gone);
         _sweep();
-        while (used + bytes.length > capacity && _copyOrder.isNotEmpty) {
+        while (used + _reservedBytes + bytes.length > capacity && _copyOrder.isNotEmpty) {
           _dropOldestCopy();
         }
-        if (used + bytes.length > capacity) return out(Answer.full);
+        if (used + _reservedBytes + bytes.length > capacity) return out(Answer.full);
         (_copies[name] ??= []).add((at: at, frame: bytes));
         _copyOrder.add((name: name, at: at, size: bytes.length));
         used += bytes.length;

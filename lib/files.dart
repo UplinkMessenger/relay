@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'circle_relays.dart';
 import 'files_roster.dart';
 import 'hub.dart';
+import 'kept_whole.dart' show KeptWhole;
 import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
@@ -47,13 +48,14 @@ import 'traffic.dart';
 /// Layout: `<dir>/<space>/meta.json` (its token's hash, owner, blobs), `log.jsonl` (one sealed operation a line), and
 /// `blobs/<id>` (`<id>.part` while it is being written).
 class Files {
-  Files({required this.dir, this.config = const FilesConfig(), DateTime Function()? now, Random? random, this.verbose = false, this.traffic, this.circles})
+  Files({required this.dir, this.config = const FilesConfig(), DateTime Function()? now, Random? random, this.verbose = false, this.traffic, this.circles, this.saveDelay = const Duration(seconds: 2)})
       : _now = now ?? DateTime.now,
         _random = random ?? Random.secure();
 
   final Directory dir;
   final FilesConfig config;
   final bool verbose;
+  final Duration saveDelay;
 
   /// A circle relay's caps and counts (traffic.dart): a blob's bytes wait their turn both ways and count against the
   /// month, by space; no new file is taken at the month's cap or while the drive is nearly full. None on the official
@@ -213,7 +215,7 @@ class Files {
       final meta = File('${e.path}/meta.json');
       if (!meta.existsSync()) continue;
       try {
-        final s = _Space.fromJson(id!, jsonDecode(meta.readAsStringSync()) as Map);
+        final s = _Space.fromJson(id!, KeptWhole.read(meta) as Map);
         // What a blob being written has is no more than the last save said: a piece written since may be one whose
         // signature was never checked (the relay stopped in the middle of it), so the file is cut back to that.
         for (final b in s.blobs.values.where((b) => !b.done)) {
@@ -267,6 +269,8 @@ class Files {
   final _unsaved = <String>{};
   bool get degraded => _unsaved.isNotEmpty;
 
+  KeptWhole _keptOf(_Space s) => s.kept ??= KeptWhole(File('${_dirOf(s.id).path}/meta.json'));
+
   bool _saveNow(_Space s) {
     s.saver?.cancel();
     s.saver = null;
@@ -275,25 +279,44 @@ class Files {
       _unsaved.remove(s.id);
       return true;
     }
-    try {
-      final d = _dirOf(s.id)..createSync(recursive: true);
-      final tmp = File('${d.path}/meta.json.tmp')..writeAsStringSync(jsonEncode(s.toJson()), flush: true);
-      tmp.renameSync('${d.path}/meta.json');
+    if (_keptOf(s).now(s.toJson())) {
       s.published();
       _unsaved.remove(s.id);
       return true;
-    } catch (err) {
-      stderr.writeln('files: ${s.id.substring(0, 6)}/meta.json could not be written: $err');
-      _unsaved.add(s.id);
-      if (_sweeper != null) _saveSoon(s);
-      return false;
     }
+    _unsaved.add(s.id);
+    if (_sweeper != null) _saveSoon(s);
+    return false;
   }
 
-  /// Writes [s]'s meta.json within two seconds of its first change, so a run of pieces or log lines is one write.
+  /// Writes [s]'s meta.json off the relay isolate via [KeptWhole.soon]; any newer [_saveNow] supersedes it atomically.
+  void _saveAsync(_Space s) {
+    s.saver?.cancel();
+    s.saver = null;
+    if (s.removed) {
+      _unsaved.remove(s.id);
+      return;
+    }
+    final kept = _keptOf(s);
+    final pending = kept.soon(() => s.toJson(), done: () {
+      if (s.removed) return;
+      s.published();
+      _unsaved.remove(s.id);
+    });
+    _track(pending.then((_) {
+      if (s.removed) {
+        _unsaved.remove(s.id);
+        return;
+      }
+      if (kept.degraded) _unsaved.add(s.id);
+    }));
+  }
+
+  /// Writes [s]'s meta.json within [saveDelay] of its first change, off the relay isolate, so a run of pieces or log
+  /// lines is one write.
   void _saveSoon(_Space s) {
     if (s.removed) return;
-    s.saver ??= Timer(const Duration(seconds: 2), () => _saveNow(s));
+    s.saver ??= Timer(saveDelay, () => _saveAsync(s));
   }
 
   // --- answering -------------------------------------------------------------------------------------------------------
@@ -1102,10 +1125,17 @@ class Files {
 
   // --- circle relays ---------------------------------------------------------------------------------------------------
 
-  /// Lets every file being placed, and every chunk being let go, finish: for a test, and before a stop.
+  /// Lets every file being placed, every chunk being let go, and every background metadata write finish: for a test,
+  /// and before a stop.
   Future<void> settled() async {
-    while (_placing.isNotEmpty) {
-      await Future.wait(_placing.toList());
+    while (true) {
+      final pending = <Future<void>>[
+        ..._placing,
+        for (final s in _spaces.values)
+          if (s.kept != null && s.kept!.waiting) s.kept!.settled(),
+      ];
+      if (pending.isEmpty) break;
+      await Future.wait(pending);
     }
   }
 
@@ -1823,6 +1853,13 @@ class Files {
     _spaces.remove(s.id);
     s.removed = true;
     s.saver?.cancel();
+    s.saver = null;
+    _unsaved.remove(s.id);
+    final kept = s.kept;
+    if (kept != null && (kept.waiting || kept.degraded)) {
+      // Invalidate any in-flight KeptWhole.soon write and cancel its retry timer before deleting the directory.
+      kept.now(const {});
+    }
     final circle = s.circle;
     if (circle != null && (_circleSpaces[circle]?..remove(s.id))?.isEmpty == true) _circleSpaces.remove(circle);
     _used -= s.used - _placedOf(s) + _keptChunksOf(s);
@@ -1833,6 +1870,16 @@ class Files {
       _dirOf(s.id).deleteSync(recursive: true);
       s.published();
     } catch (_) {}
+    if (kept != null && kept.waiting) {
+      _track(kept.settled().whenComplete(() {
+        // Opened again meanwhile: the folder is the new space's.
+        if (_spaces.containsKey(s.id)) return;
+        try {
+          final d = _dirOf(s.id);
+          if (d.existsSync()) d.deleteSync(recursive: true);
+        } catch (_) {}
+      }));
+    }
     _say('${s.id.substring(0, 6)} $why');
   }
 
@@ -2064,6 +2111,7 @@ class _Space {
     afterPublish.clear();
   }
   Timer? saver;
+  KeptWhole? kept;
 
   Map<String, Object?> toJson() => {
         'v': 1,
