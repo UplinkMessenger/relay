@@ -15,6 +15,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/sha256.dart';
 import 'package:ghost_relay/traffic.dart';
+import 'package:ghost_relay/windows_drive.dart';
 import 'package:ghost_relay/ws_door.dart';
 import 'package:test/test.dart';
 
@@ -184,6 +185,23 @@ void main() {
 
     Traffic make(HostLimits l) => Traffic(limits: l, usageFile: File('${dir.path}/usage.json'), now: () => clock);
 
+    /// [seconds] of [t]'s clock, [each] run before each of its ticks: what was written, as it was each time the file
+    /// was there again after it had been taken away.
+    List<Map> written(Traffic t, int seconds, [void Function(int s)? each]) {
+      final out = <Map>[], f = File('${dir.path}/usage.json');
+      for (var s = 1; s <= seconds; s++) {
+        clock = clock.add(const Duration(seconds: 1));
+        each?.call(s);
+        t.tick();
+        if (!f.existsSync()) continue;
+        out.add(jsonDecode(f.readAsStringSync()) as Map);
+        f.deleteSync();
+      }
+      return out;
+    }
+
+    int diskOf(Map j, String key) => ((j['byRoom'] as Map)[key] as Map)['disk'] as int;
+
     test('both ways counted, by room hash, written to usage.json as the contract says, and read back', () {
       final t = make(const HostLimits(disk: 2 * _gb));
       t.outWait(3000);
@@ -203,6 +221,125 @@ void main() {
       expect(jsonEncode(j), isNot(contains(_room)), reason: 'rooms by hash, never by id');
       final again = make(const HostLimits(disk: 2 * _gb));
       expect([again.usage.up, again.usage.down, again.usage.byRoom[roomHashOf(_room)]!.disk], [3000, 1000, 4096]);
+    });
+
+    test('at rest nothing is written; what changed is, within ten seconds, and a few bytes within five minutes', () {
+      final t = make(const HostLimits(disk: 2 * _gb));
+      final kept = {for (var i = 0; i < 12; i++) 'room $i': 1000 + i};
+      // What its rooms keep, handed in every two seconds as RelayHost does.
+      void look(int s) {
+        if (s.isEven) t.roomsKeep(kept);
+      }
+
+      expect(written(t, 60, look), hasLength(1), reason: 'as it starts');
+      expect(written(t, 600, look), isEmpty);
+      kept['room 3'] = 1004;
+      var j = written(t, 10, look);
+      expect([for (final w in j) diskOf(w, roomHashOf('room 3'))], [1004], reason: 'one byte more kept');
+      kept.remove('room 3');
+      j = written(t, 10, look);
+      expect([for (final w in j) diskOf(w, roomHashOf('room 3'))], [0], reason: 'a room that is gone keeps nothing');
+      t.inWait(300 << 10);
+      expect(written(t, 10, look).single['down'], 300 << 10);
+      // The pings that keep a link up: a write every five minutes, not one for each.
+      j = written(t, 600, (s) {
+        look(s);
+        if (s % 20 != 1) return;
+        t.outWait(40);
+        t.inWait(40);
+      });
+      expect([for (final w in j) w['up']], [600, 1200]);
+      expect(j.last['down'], (300 << 10) + 1200);
+      expect(written(t, 600, look), isEmpty);
+      // One byte, after a rest: within the next ten seconds, and the next one within five minutes.
+      t.outWait(1);
+      expect(written(t, 10, look).single['up'], 1201);
+      t.outWait(1);
+      expect(written(t, 290, look), isEmpty);
+      expect(written(t, 10, look).single['up'], 1202);
+    });
+
+    test('a crash loses the last ten seconds and less than 16 KB more, whatever the pace, and nothing five minutes old', () {
+      for (final pace in const [1, 100, 1600, 1638, 5000, 1000000]) {
+        final t = make(const HostLimits(disk: 2 * _gb));
+        var saved = 0, savedAt = 0;
+        for (var second = 1; second <= 700; second++) {
+          final w = written(t, 1, (_) => t.inWait(pace));
+          if (w.isNotEmpty) {
+            saved = w.single['down'] as int;
+            savedAt = second;
+          }
+          expect(t.usage.total - saved, lessThan(pace * 10 + Traffic.worth), reason: '$pace a second, second $second');
+          expect(second - savedAt, lessThan(300), reason: '$pace a second');
+        }
+        t.inWait(pace);
+        t.close();
+        expect(make(const HostLimits(disk: 2 * _gb)).usage.down, pace * 701, reason: 'closed, nothing is lost');
+        File('${dir.path}/usage.json').deleteSync();
+      }
+    });
+
+    test('a room\'s bytes are written by themselves, by its id or by the key it is counted under', () {
+      final t = make(const HostLimits(disk: 2 * _gb));
+      final circle = roomHashOf('circle');
+      t.countFor(circle, up: 3, down: 20 << 10);
+      expect((written(t, 10).single['byRoom'] as Map)[circle], {'up': 3, 'down': 20 << 10, 'disk': 0});
+      t.room('circle', up: 20 << 10);
+      expect((written(t, 10).single['byRoom'] as Map)[circle], {'up': 3 + (20 << 10), 'down': 20 << 10, 'disk': 0});
+      // A few: with whatever is written next, within five minutes.
+      t.countFor(circle, down: 1);
+      expect(((written(t, 300).single['byRoom'] as Map)[circle] as Map)['down'], (20 << 10) + 1);
+    });
+
+    test('what is known by its key is kept beside its room, once however often it is said; a circle that left keeps nothing', () {
+      final t = make(const HostLimits(disk: 2 * _gb, public: true));
+      final circle = roomHashOf('circle');
+      t.circles({circle: {}});
+      for (var i = 0; i < 3; i++) {
+        t.roomsKeep({'circle': 1, 'stranger': 2, 'another': 4}, byKey: {circle: 8, HostLimits.publicShare: 16});
+        expect([t.keptBy(circle), t.keptBy(HostLimits.publicShare), t.keptAll], [9, 22, 31]);
+      }
+      expect([for (final w in written(t, 60)) diskOf(w, HostLimits.publicShare)], [22]);
+      t.countFor(circle, down: 5);
+      t.circles({});
+      t.roomsKeep({'stranger': 2});
+      expect([t.keptBy(circle), t.keptAll], [0, 2]);
+      expect((written(t, 10).single['byRoom'] as Map)[circle], {'up': 0, 'down': 5, 'disk': 0}, reason: 'what it passed is still counted');
+      // As many as are counted at all: the rest are added to none, and are no change.
+      final many = {for (var i = 0; i < HostUsage.mostRooms + 9; i++) 'x$i': 1};
+      final full = make(const HostLimits(disk: 2 * _gb));
+      full.roomsKeep(many, byKey: {circle: 8});
+      expect([full.usage.byRoom.length, full.keptAll, full.keptBy(circle)], [HostUsage.mostRooms, HostUsage.mostRooms, 0]);
+      expect(written(full, 10), hasLength(1));
+      full.roomsKeep(many, byKey: {circle: 8});
+      expect(written(full, 60), isEmpty);
+    });
+
+    test('a write that fails is made again, though nothing more comes', () {
+      final t = make(const HostLimits(disk: 2 * _gb));
+      final inTheWay = Directory('${dir.path}/usage.json.tmp')..createSync();
+      t.inWait(20 << 10);
+      expect(written(t, 30), isEmpty);
+      inTheWay.deleteSync();
+      expect(written(t, 10).single['down'], 20 << 10);
+      expect(written(t, 60), isEmpty, reason: 'once');
+    });
+
+    test('closed, the last bytes are written before it returns; a new month at once, with what its rooms keep at the next look', () {
+      final t = make(const HostLimits(disk: 2 * _gb, resetDay: 7));
+      t.roomsKeep({_room: 9});
+      t.inWait(5);
+      t.close();
+      expect((jsonDecode(File('${dir.path}/usage.json').readAsStringSync()) as Map)['down'], 5);
+      final again = make(const HostLimits(disk: 2 * _gb, resetDay: 7));
+      expect([again.usage.month, again.usage.down, again.keptAll], ['2026-11', 5, 9]);
+      File('${dir.path}/usage.json').deleteSync();
+      again.outWait(3);
+      clock = DateTime(2026, 12, 7);
+      expect(written(again, 1).single, {'month': '2026-12', 'up': 0, 'down': 0, 'byRoom': <String, Object?>{}}, reason: 'at once');
+      again.roomsKeep({_room: 9});
+      final j = written(again, 10).single;
+      expect([j['month'], diskOf(j, roomHashOf(_room))], ['2026-12', 9]);
     });
 
     test('at the month\'s cap everything trickles; the next month starts again at the reset day', () {
@@ -252,11 +389,77 @@ void main() {
       expect([t.diskLow, t.roomFor(1)], [true, false]);
     });
 
+    test('the drive is looked at every five minutes at rest, every thirty seconds in use, and as use begins', () async {
+      var free = 40 * _gb, looks = 0;
+      final t = Traffic(limits: const HostLimits(disk: 2 * _gb), drivePath: dir.path, now: () => clock, spaceOf: (_) async {
+        looks++;
+        return DriveSpace(mount: '/', total: 100 * _gb, free: free);
+      });
+      Future<int> run(int seconds, [void Function(int s)? each]) async {
+        final before = looks;
+        for (var s = 1; s <= seconds; s++) {
+          each?.call(s);
+          t.tick();
+          await Future<void>.delayed(Duration.zero);
+        }
+        return looks - before;
+      }
+
+      await t.lookAtDrive();
+      expect(await run(600), 2, reason: 'at rest');
+      expect(await run(600, (s) => s % 20 == 1 ? t.inWait(80) : null), 2, reason: 'its link\'s pings are no use of it');
+      expect(await run(600, (_) => t.inWait(1000)), 20, reason: 'in use');
+      // Another program fills the drive while the relay rests: seen as soon as it is used again.
+      await run(100);
+      free = 4 * _gb;
+      expect(await run(60), 0);
+      expect(t.diskLow, isFalse);
+      expect(await run(1, (_) => t.inWait(1 << 20)), 1);
+      expect([t.diskLow, t.roomFor(1)], [true, false]);
+      // Low, it is looked at as often as ever until it has room.
+      expect(await run(60), 2);
+      free = 40 * _gb;
+      expect(await run(30), 1);
+      expect(t.diskLow, isFalse);
+      expect(await run(60), 0);
+    });
+
+    test('what goes by the drive\'s room gets a look no older than thirty seconds, one for all who wait', () async {
+      var free = 40 * _gb, looks = 0;
+      final t = Traffic(limits: const HostLimits(disk: 2 * _gb), drivePath: dir.path, now: () => clock, spaceOf: (_) async {
+        looks++;
+        return DriveSpace(mount: '/', total: 100 * _gb, free: free);
+      });
+      await t.lookAtDrive();
+      free = 4 * _gb;
+      for (var s = 0; s < 29; s++) {
+        t.tick();
+      }
+      await t.lookIfOld();
+      expect([looks, t.diskLow], [1, false]);
+      t.tick();
+      await Future.wait([t.lookIfOld(), t.lookIfOld()]);
+      expect([looks, t.diskLow], [2, true]);
+    });
+
     test('this machine\'s drives are found', () async {
       final d = await DriveSpace.of(dir.path);
       expect(d, isNotNull);
       expect(d!.total, greaterThan(d.free));
       expect(await DriveSpace.all(), isNotEmpty);
+    }, testOn: 'mac-os || linux');
+
+    test('Windows is asked for a drive\'s room itself, and PowerShell only where it doesn\'t say', () async {
+      final before = DriveSpace.debugProcesses;
+      final d = (await DriveSpace.of('${dir.path}\\not there yet'))!;
+      expect(DriveSpace.debugProcesses, before, reason: 'no program started');
+      final said = (await DriveSpace.all()).firstWhere((x) => x.mount == d.mount);
+      expect(d.total, said.total);
+      expect((d.free - said.free).abs(), lessThan(_gb));
+    }, testOn: 'windows');
+
+    test('where there is no Windows to ask, nothing is said, and it is asked as it was', () async {
+      expect(await windowsDriveRoom(dir.path), isNull);
     }, testOn: 'mac-os || linux');
   });
 
@@ -343,6 +546,29 @@ void main() {
       hub.heldStore!.flushNow();
       expect(hub.heldStore!.live, 0);
     });
+
+    test('asked whether it is ready, it goes by the drive as it is, though nothing has passed for a while', () async {
+      var free = 50 * _gb;
+      dir = Directory.systemTemp.createTempSync('ghost-hub-ready');
+      traffic = Traffic(limits: const HostLimits(disk: 2 * _gb), drivePath: dir.path, spaceOf: (_) async => DriveSpace(mount: '/', total: 100 * _gb, free: free));
+      await traffic.lookAtDrive();
+      hub = Hub(wire: WireBudget(traffic: traffic), dataDir: dir, keepHeld: true);
+      relay = Relay(hub: hub);
+      final port = await relay.start(port: 0), http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      Future<(int, Object?)> ready() async {
+        final res = await (await http.getUrl(Uri.parse('http://127.0.0.1:$port/readyz'))).close();
+        return (res.statusCode, (jsonDecode(await utf8.decodeStream(res)) as Map)['diskLow']);
+      }
+
+      expect(await ready(), (HttpStatus.ok, false));
+      free = 2 * _gb;
+      for (var s = 0; s < 60; s++) {
+        traffic.tick();
+      }
+      expect(traffic.diskLow, isFalse);
+      expect(await ready(), (HttpStatus.serviceUnavailable, true));
+    });
   });
 
   group('Files under its caps', () {
@@ -355,9 +581,14 @@ void main() {
     final token = 'e' * 64;
     final maya = _Person(1);
     var free = 50 * _gb;
+    // What the drive's answer waits for, where it does.
+    Future<void>? slow;
 
     Future<void> boot(HostLimits l) async {
-      traffic = Traffic(limits: l, drivePath: dir.path, spaceOf: (_) async => DriveSpace(mount: '/', total: 100 * _gb, free: free));
+      traffic = Traffic(limits: l, drivePath: dir.path, spaceOf: (_) async {
+        await slow;
+        return DriveSpace(mount: '/', total: 100 * _gb, free: free);
+      });
       await traffic.lookAtDrive();
       relay = Relay(files: Files(dir: Directory('${dir.path}/files'), config: const FilesConfig(writesPerMinute: 5000), traffic: traffic));
       port = await relay.start(port: 0);
@@ -365,6 +596,7 @@ void main() {
 
     setUp(() async {
       free = 50 * _gb;
+      slow = null;
       dir = await Directory.systemTemp.createTemp('ghost-files-caps');
       http = HttpClient();
     });
@@ -424,6 +656,28 @@ void main() {
       expect(refused.status, HttpStatus.insufficientStorage);
       expect(refused.json['err'], contains('month'));
     });
+
+    test('after a rest a file goes by the drive as it is, not as last looked at', () async {
+      await boot(const HostLimits(disk: 2 * _gb));
+      await call('PUT', '/files/$space', sign: true, body: json({}));
+      // Filled by something else while nothing passed here.
+      free = 6 * _gb;
+      for (var s = 0; s < 60; s++) {
+        traffic.tick();
+      }
+      expect(traffic.drive!.free, 50 * _gb);
+      expect((await call('POST', '/files/$space/blobs', sign: true, body: json({'size': 2 * _gb}))).status, HttpStatus.insufficientStorage);
+      expect(traffic.drive!.free, 6 * _gb);
+      expect((await call('POST', '/files/$space/blobs', sign: true, body: json({'size': 1000}))).status, HttpStatus.created);
+      // A drive that doesn't answer keeps nobody waiting: it stands as it last was.
+      slow = Completer<void>().future;
+      free = 4 * _gb;
+      for (var s = 0; s < 60; s++) {
+        traffic.tick();
+      }
+      expect((await call('POST', '/files/$space/blobs', sign: true, body: json({'size': 1000}))).status, HttpStatus.created);
+      expect(traffic.drive!.free, 6 * _gb);
+    }, timeout: const Timeout(Duration(seconds: 30)));
   });
 
   test('given no limits, every door is as it was: no traffic anywhere', () {

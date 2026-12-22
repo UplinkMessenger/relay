@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'host_limits.dart';
+import 'windows_drive.dart';
 
 /// A circle relay's traffic and disk limits, as the hub, its doors, Files and hops see them (docs/CIRCLE_RELAYS.md,
 /// section 2). Made only for a relay its host gave limits ([HostLimits]); every part of the relay takes a null one and
@@ -16,8 +17,9 @@ import 'host_limits.dart';
 /// - **The month.** Both ways together are counted, kept in `usage.json` beside the limits ([HostUsage]), and by room
 ///   (the hash of each room, [roomHashOf]: never a name). At the month's cap ([capped]) every bucket drops to
 ///   [trickle], hops are refused, and Files takes no new file; history and files already kept are still served, slowly.
-/// - **The drive.** Its free space looked at every [lookEvery] ([DriveSpace]); within [lowAt] of full ([diskLow]), no
-///   new file is taken and nothing more is written to the held store: the hub keeps what comes in memory alone.
+/// - **The drive.** Its free space looked at every [lookEvery] while bytes pass and every [restEvery] while none do
+///   ([DriveSpace]); within [lowAt] of full ([diskLow]), no new file is taken and nothing more is written to the held
+///   store: the hub keeps what comes in memory alone.
 /// - **What the dashboard draws.** Bytes each second for the last minute, each minute for the last hour and each 15
 ///   minutes for the last day ([series]), what kind they were ([kinds]), and how many hops are open and have been
 ///   ([hopsNow], [hopsAll]). Counts only: no address, no name.
@@ -47,15 +49,24 @@ class Traffic {
   /// How close to full the drive may come: 5% of it.
   static const lowAt = 0.05;
 
-  /// How often the drive is looked at, and how often the month's count is written.
+  /// How often the drive is looked at, and how soon the month's count is written, while there is something to do it
+  /// for: [worth] bytes have passed, what a room keeps has changed, or the drive is low.
   static const lookEvery = Duration(seconds: 30), saveEvery = Duration(seconds: 10);
+
+  /// How often at rest, as a relay hosted in the app is for most of the day: each write waits for the disk on the
+  /// thread that draws the app, and each look starts a process, except on Windows ([DriveSpace]).
+  static const restEvery = Duration(minutes: 5);
+
+  /// How many bytes are worth a write, or a look, before [restEvery]: more than the pings of a dozen connections come to
+  /// in that time. A crash loses less than this of the month's count, and what passed in the last [saveEvery].
+  static const worth = 16 << 10;
 
   HostLimits _limits;
   HostLimits get limits => _limits;
   late final TokenBucket _up, _down;
   late HostUsage usage;
   Timer? _ticker;
-  bool _dirty = false, _closed = false;
+  bool _closed = false;
 
   /// Changes the limits in place: the buckets take the new rates at once, and a new reset day moves the month.
   void setLimits(HostLimits limits) {
@@ -131,8 +142,15 @@ class Traffic {
       usage.down += n;
       _secDown += n;
     }
-    _dirty = true;
+    _passed(n);
     if (!wasCapped && capped) _rates();
+  }
+
+  /// [n] bytes more counted since the last write, and since the last look at the drive.
+  void _passed(int n) {
+    _dirty = true;
+    _unsaved += n;
+    _unlooked += n;
   }
 
   // --- by room and by kind -----------------------------------------------------------------------------------------
@@ -140,26 +158,40 @@ class Traffic {
   /// A room's share: [up] bytes handed out from it, [down] come in to it. Counted only: what waits is the socket's.
   void room(String room, {int up = 0, int down = 0}) {
     if (up <= 0 && down <= 0) return;
-    final hash = keyOf(room);
-    if (!usage.byRoom.containsKey(hash) && usage.byRoom.length >= HostUsage.mostRooms) return;
-    final r = usage.room(hash);
-    r.up += up;
-    r.down += down;
-    _dirty = true;
+    countFor(keyOf(room), up: up, down: down);
   }
 
-  /// What rooms keep on disk now, by room id (the hub's kept history, Files' spaces): written with the next save, by
-  /// each room's hash.
-  void roomsKeep(Map<String, int> byRoom) {
-    for (final r in usage.byRoom.values) {
-      r.disk = 0;
+  /// The same where what is known is the key it is counted under ([keyOf]): a circle's chunks.
+  void countFor(String key, {int up = 0, int down = 0}) {
+    if (up <= 0 && down <= 0) return;
+    if (!usage.byRoom.containsKey(key) && usage.byRoom.length >= HostUsage.mostRooms) return;
+    final r = usage.room(key);
+    r.up += up;
+    r.down += down;
+    _passed(up + down);
+  }
+
+  /// What rooms keep on disk now, by room id (the hub's kept history, Files' spaces), and what is known by the key it
+  /// is counted under ([byKey]: the circles' chunks, what is kept for everyone). All of it each time: a key given twice
+  /// keeps both, and one not given keeps nothing. Written at the next [saveEvery] where a figure changed, by each room's
+  /// hash.
+  void roomsKeep(Map<String, int> byRoom, {Map<String, int> byKey = const {}}) {
+    final keep = <String, int>{};
+    void add(String key, int bytes) => keep[key] = (keep[key] ?? 0) + bytes;
+    byRoom.forEach((room, bytes) => add(keyOf(room), bytes));
+    byKey.forEach(add);
+    for (final e in usage.byRoom.entries) {
+      final disk = keep.remove(e.key) ?? 0;
+      if (e.value.disk == disk) continue;
+      e.value.disk = disk;
+      _dirty = _soon = true;
     }
-    for (final e in byRoom.entries) {
-      final hash = keyOf(e.key);
-      if (!usage.byRoom.containsKey(hash) && usage.byRoom.length >= HostUsage.mostRooms) continue;
-      usage.room(hash).disk += e.value;
+    // Those not counted yet, as many as there is room for.
+    for (final e in keep.entries) {
+      if (usage.byRoom.length >= HostUsage.mostRooms) break;
+      usage.room(e.key).disk = e.value;
+      _dirty = _soon = true;
     }
-    _dirty = true;
   }
 
   // --- shares of the disk (docs/CIRCLE_RELAYS.md, section 9) ------------------------------------------------------
@@ -251,7 +283,21 @@ class Traffic {
     return d == null || d.free - bytes > d.total * lowAt;
   }
 
-  Future<void> lookAtDrive() async {
+  /// When the drive was last looked at, in [_ticks], the bytes that have passed since, and that look.
+  int _lookedAt = 0, _unlooked = 0;
+  Future<void> _look = Future.value();
+
+  Future<void> lookAtDrive() {
+    _lookedAt = _ticks;
+    _unlooked = 0;
+    return _look = _lookAtDrive();
+  }
+
+  /// A look no older than [lookEvery], for what goes by the drive's room itself, whether or not bytes pass: a new file,
+  /// and the dashboard while it is open.
+  Future<void> lookIfOld() => _ticks - _lookedAt >= lookEvery.inSeconds ? lookAtDrive() : _look;
+
+  Future<void> _lookAtDrive() async {
     final path = drivePath;
     if (path == null) return;
     final d = await _spaceOf(path).catchError((Object _) => null);
@@ -263,7 +309,8 @@ class Traffic {
   // --- the clock ---------------------------------------------------------------------------------------------------
 
   /// The once-a-second count: this second's bytes into the minute's series, a minute's into the hour's, 15 minutes'
-  /// into the day's; the drive looked at every [lookEvery], the month written every [saveEvery].
+  /// into the day's; the drive looked at and the month written as often as there is something to do it for ([worth]),
+  /// at most every [lookEvery] and [saveEvery], and every [restEvery] otherwise.
   void tick() {
     final s = _now().millisecondsSinceEpoch ~/ 1000;
     // A second or more gone by: each one with nothing in it is a nought.
@@ -287,8 +334,9 @@ class Traffic {
     _secUp = _secDown = 0;
     _second = s;
     _ticks++;
-    if (_ticks % lookEvery.inSeconds == 0) unawaited(lookAtDrive());
-    if (_ticks % saveEvery.inSeconds == 0) save();
+    final looked = _ticks - _lookedAt, saved = _ticks - _savedAt;
+    if (looked >= restEvery.inSeconds || looked >= lookEvery.inSeconds && (_unlooked >= worth || _diskLow)) unawaited(lookAtDrive());
+    if (_ticks % saveEvery.inSeconds == 0 && (_soon || _unsaved >= worth || saved >= restEvery.inSeconds)) save();
     _rollMonth();
   }
 
@@ -342,18 +390,28 @@ class Traffic {
     }
   }
 
+  /// What is not written yet: whether anything is not, whether it goes at the next [saveEvery] however little it is
+  /// (what a room keeps, or a write that failed), the bytes counted since the last write, and when that was, in
+  /// [_ticks].
+  bool _dirty = false, _soon = false;
+  int _unsaved = 0, _savedAt = 0;
+
   /// Writes the month's count where something changed: to a file beside it first, then over it, so a crash never leaves
-  /// half of one.
+  /// half of one. Where it can't be written it is tried again at the next [saveEvery].
   void save() {
     final f = usageFile;
     if (f == null || !_dirty) return;
-    _dirty = false;
     try {
       f.parent.createSync(recursive: true);
       final tmp = File('${f.path}.tmp');
       tmp.writeAsStringSync(jsonEncode(usage.toJson()), flush: true);
       tmp.renameSync(f.path);
-    } catch (_) {}
+      _dirty = _soon = false;
+      _unsaved = 0;
+      _savedAt = _ticks;
+    } catch (_) {
+      _soon = true;
+    }
   }
 }
 
@@ -413,18 +471,29 @@ class DriveSpace {
   @override
   String toString() => '$mount: $free of $total free';
 
+  /// How many processes were started to ask a drive its room: counted in a debug run alone, for the app's
+  /// test/perf_audit6_hosted_test.dart.
+  static int debugProcesses = 0;
+  static bool _started() {
+    debugProcesses++;
+    return true;
+  }
+
   /// The drive [path] is on; null where it can't be told.
   static Future<DriveSpace?> of(String path) async {
     try {
       if (Platform.isWindows) {
-        final letter = RegExp(r'^([A-Za-z]):').firstMatch(path)?.group(1);
+        final letter = RegExp(r'^([A-Za-z]):').firstMatch(path)?.group(1)?.toUpperCase();
         if (letter == null) return null;
-        return (await _windows()).where((d) => d.mount.toUpperCase().startsWith(letter.toUpperCase())).firstOrNull;
+        final room = await windowsDriveRoom(path);
+        if (room != null) return DriveSpace(mount: '$letter:\\', total: room.total, free: room.free);
+        return (await _windows()).where((d) => d.mount.toUpperCase().startsWith(letter)).firstOrNull;
       }
       var at = Directory(path);
       while (!at.existsSync() && at.parent.path != at.path) {
         at = at.parent;
       }
+      assert(_started());
       final r = await Process.run('df', ['-Pk', at.path]);
       if (r.exitCode != 0) return null;
       return _df('${r.stdout}').firstOrNull;
@@ -438,6 +507,7 @@ class DriveSpace {
   static Future<List<DriveSpace>> all() async {
     try {
       if (Platform.isWindows) return await _windows();
+      assert(_started());
       final r = await Process.run('df', ['-Pk']);
       if (r.exitCode != 0) return const [];
       return [
@@ -461,6 +531,7 @@ class DriveSpace {
   }
 
   static Future<List<DriveSpace>> _windows() async {
+    assert(_started());
     final r = await Process.run('powershell', ['-NoProfile', '-Command', r'Get-PSDrive -PSProvider FileSystem | ForEach-Object { "$($_.Root)|$($_.Used)|$($_.Free)" }']);
     if (r.exitCode != 0) return const [];
     return [

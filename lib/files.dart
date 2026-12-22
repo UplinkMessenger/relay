@@ -808,6 +808,12 @@ class Files {
       case 'blobs' when parts.length == 2 && method == 'POST':
         final body = await _small(r, 1024);
         if (body == null) return _refuse(r, HttpStatus.requestEntityTooLarge, 'Too big.');
+        if (traffic case final t?) {
+          // The drive is looked at seldom while nothing passes: whether a file has room goes by a look just made, or by
+          // the last one where the drive takes its time.
+          await t.lookIfOld().timeout(const Duration(seconds: 2), onTimeout: () {});
+          if (s.removed) return _refuse(r, HttpStatus.notFound, 'No such space.');
+        }
         final who = _who(r, hexOf(sha256(body)));
         if (who == null) return _unsigned(r);
         if (!_allowed(who.id)) return _refuse(r, HttpStatus.tooManyRequests, 'Slow down.');

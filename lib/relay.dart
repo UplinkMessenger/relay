@@ -237,6 +237,8 @@ class Relay {
     }
     try {
       if (segments.length == 1 && const {'readyz', 'livez'}.contains(segments.first)) {
+        // The drive is looked at seldom while nothing passes: what is said of it goes by a look just made (files.dart).
+        await hub?.traffic?.lookIfOld().timeout(const Duration(seconds: 2), onTimeout: () {});
         final shared = hub?.sharedReady ?? true;
         final degraded = (hub?.persistenceDegraded ?? false) || (files?.degraded ?? false);
         final low = hub?.traffic?.diskLow ?? false;

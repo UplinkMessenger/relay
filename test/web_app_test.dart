@@ -183,6 +183,29 @@ void main() {
     }
   });
 
+  // A deploy leaves a file it does not change the time it was served with (the app's tool/lib/site_delta.mjs), so the
+  // browser that has it is told so in a few bytes.
+  test('after a deploy, a file with the time it had is answered "as you have it", and a changed one is sent', () async {
+    const font = 'assets/fonts/Inter.ttf', page = 'index.html';
+    File on(String name) => File('${web.path}/$name');
+    final served = DateTime(2026, 11, 1, 10);
+    for (final name in [font, page]) {
+      on(name).setLastModifiedSync(served);
+    }
+    final had = {for (final name in [font, page]) name: (await raw('/app/$name')).headers['etag']!};
+    // The next build: the same font written again, and a page of the same size with other words in it.
+    on(font)
+      ..writeAsBytesSync(on(font).readAsBytesSync())
+      ..setLastModifiedSync(served);
+    on(page).writeAsStringSync('<!DOCTYPE html><title>UPLINK</title>');
+    final same = await raw('/app/$font', headers: {'If-None-Match': had[font]!});
+    expect(same.status, 304);
+    expect(same.body, isEmpty);
+    final changed = await raw('/app/$page', headers: {'If-None-Match': had[page]!});
+    expect(changed.status, 200);
+    expect(utf8.decode(changed.body), contains('UPLINK'));
+  });
+
   test('HEAD is the headers alone; anything but GET and HEAD is refused', () async {
     final head = await raw('/app/main.dart.js', method: 'HEAD');
     expect(head.status, 200);
@@ -267,6 +290,21 @@ void main() {
     final newer = await raw('/app/main.dart.js', headers: {'Accept-Encoding': 'gzip, br'});
     expect(newer.headers.containsKey('content-encoding'), isFalse);
     expect(utf8.decode(newer.body), 'console.log("newer");');
+  });
+
+  // The app's words in another language (tool/lib/web_pack.mjs packs them): half a megabyte before the first frame.
+  test('a file of no kind the relay knows is sent packed all the same', () async {
+    final words = utf8.encode('{"Send": "Senden"}' * 100);
+    File('${web.path}/assets/app_de.arb').writeAsBytesSync(words);
+    File('${web.path}/assets/app_de.arb.br').writeAsStringSync('as if packed with brotli');
+    File('${web.path}/assets/app_de.arb.gz').writeAsBytesSync(gzip.encode(words));
+    final br = await raw('/app/assets/app_de.arb', headers: {'Accept-Encoding': 'gzip, deflate, br'});
+    expect(br.headers['content-encoding'], 'br');
+    expect(utf8.decode(br.body), 'as if packed with brotli');
+    final gz = await raw('/app/assets/app_de.arb', headers: {'Accept-Encoding': 'gzip'});
+    expect(gz.headers['content-encoding'], 'gzip');
+    expect(gzip.decode(gz.body), words);
+    expect((await raw('/app/assets/app_de.arb')).body, words);
   });
 
   test('the hub and the relay\'s other answers are as they were beside it', () async {
