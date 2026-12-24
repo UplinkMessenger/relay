@@ -148,7 +148,7 @@ void main() {
   });
 
   // ------------------------------------------------------------------------------------------------------------------
-  // M13. What is kept is on disk; memory keeps a few words about each (Matt: "Keep packets on disk").
+  // M13. What is kept is on disk; memory keeps a few words about each.
   group('M13', () {
     test('with the store on, nothing held or kept stays in memory; each is handed over from the disk exactly as it came, in order', () async {
       final hub = await start(Hub(dataDir: tmp, keepHeld: true));

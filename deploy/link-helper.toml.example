@@ -1,5 +1,5 @@
 # A link helper for Uplink's direct links (docs/SELF_HOSTING.md, "A link helper for direct links"): the
-# settings of iroh's relay server, `iroh-relay` 1.5.0, which tool/build-link.sh builds. It is not the Uplink
+# settings of iroh's relay server, `iroh-relay` 1.5.0, which tool/build/build-link.sh builds. It is not the Uplink
 # relay: it helps two devices find each other across networks, and carries their sealed traffic where no straight
 # path can be made. It sees which devices link, from which addresses and how much they send; never who they are or
 # what is said.
@@ -13,7 +13,7 @@
 #
 # The server passes over a name it does not know without a word, so a misspelt line is a line left out. Every line
 # here is one native/link-check runs against (`cargo run` there starts a helper with this very file).
-# tool/deploy-link.mjs writes this file to our own server, with its name in place of the example's: what changes here
+# tool/release/deploy-link.mjs writes this file to our own server, with its name in place of the example's: what changes here
 # changes there.
 
 # Who may link through it: everyone. The apps' device ids are not known to any server of ours, by design, so there is

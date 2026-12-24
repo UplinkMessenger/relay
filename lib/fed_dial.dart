@@ -187,7 +187,7 @@ class DialRefused implements Exception {
   String toString() => why;
 }
 
-/// The longest message a link carries, with a margin: what the rooms' relay says back to an app on this one (`[41]`,
+/// The initial link limit, before negotiating larger text for storage: what the rooms' relay says back to an app on this one (`[41]`,
 /// up to a megabyte, as an app may say to its own relay: federation.dart's roomFrameMost), a packet passed on (`[5]` or
 /// `[6]`, a hub's packet and 53 bytes) or 64 KB of words (federation.dart closes a link past any of them). One longer,
 /// from a hub this relay dialled, ends the connection before a byte of it is held (ws_door.dart); so does a first
@@ -232,9 +232,12 @@ Future<HubSocket> connectPinned(Uri url, InternetAddress address, {Duration time
 }
 
 /// A WebSocket this relay dialled, as a hub connection is held ([HubSocket]).
-class WebSocketHubSocket implements HubSocket {
+class WebSocketHubSocket implements ChunkSocket {
   WebSocketHubSocket(this._ws, {void Function()? onDone}) : _onDone = onDone;
   final WebSocket _ws;
+
+  @override
+  void allowChunks(int textLimit) => frameGuardOf[_ws]?.chunkTextMost = textLimit;
 
   /// Called once nothing more comes in: [connectPinned] destroys the socket underneath with it.
   final void Function()? _onDone;

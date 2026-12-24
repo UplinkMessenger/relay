@@ -1,6 +1,4 @@
-// The Marketplace on the relay (lib/market.dart; Matt, 2026-11-20: "I would like users to be able to develop and submit
-// their own plugins to our plugin marketplace and I'd like to be able to verify them for the store through a review
-// process ... Add a submission area with a form to accept an icon, description, plugin tags, etc"): signed requests and
+// The Marketplace on the relay (lib/market.dart): signed requests and
 // what they cost a stranger, submissions and each refusal, review and its gate, what is served and how, and what is
 // kept across a restart. The handles are stood in for (who owns which username, who is verified, who signed in to the
 // admin page and when), the clock is the test's, and signature checks are counted.
@@ -1204,7 +1202,7 @@ void main() {
       // An app reads 1 MiB and refused a longer list all at once, taking nothing from it, while the relay kept adding
       // to it: past some 3,200 withdrawals none reached a device but by a release (review, 2026-11-20). The app's
       // limits now, and the relay's, are the same numbers.
-      final api = File('../lib/market/market_api.dart'), installer = File('../lib/plugins/pack/installed.dart');
+      final api = File('../../lib/market/market_api.dart'), installer = File('../lib/plugins/pack/installed.dart');
       if (api.existsSync() && installer.existsSync()) {
         expect(api.readAsStringSync(), contains('static const int revoked = ${Market.withdrawalsMost ~/ (1024 * 1024)} * 1024 * 1024, revocations = InstalledPlugins.revocationsTaken, retirements = InstalledPlugins.retirementsTaken;'));
         expect(installer.readAsStringSync(), contains('static const int revocationsTaken = ${Market.revocationsMost}, retirementsTaken = ${Market.retirementsMost};'));

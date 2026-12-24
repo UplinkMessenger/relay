@@ -169,7 +169,7 @@ class _ToFile implements Sink<List<int>> {
   void close() {}
 }
 
-/// The secret a verified phone number's hash is kept under (audit of 2026-12-11, L23; Matt: "Re-key with a secret").
+/// The secret a verified phone number's hash is kept under (audit of 2026-12-11, L23).
 /// A number's hash is `SHA-256("ghost-handle v1|phone|+1…")`, and there are only so many numbers: whoever read
 /// handles.json had every verified number in minutes, beside its username. What the files keep now is that hash put
 /// through a keyed permutation made of HMAC-SHA256 under 32 random bytes kept apart, in `phone-key` in the data folder,

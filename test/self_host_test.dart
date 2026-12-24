@@ -9,7 +9,7 @@ import 'package:ghost_relay/pushes.dart';
 import 'package:ghost_relay/turn.dart';
 import 'package:test/test.dart';
 
-/// GMFB-25, "Self-hosting the relay, documented" (../docs/SELF_HOSTING.md): the relay runs with nothing in its
+/// GMFB-25, "Self-hosting the relay, documented" (../../docs/SELF_HOSTING.md): the relay runs with nothing in its
 /// environment at all, and the sample env file names every variable it reads, with nothing of ours in it.
 void main() {
   group('with an empty environment', () {

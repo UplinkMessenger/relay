@@ -9,9 +9,7 @@ export 'market_core.dart' show coreFormat;
 import 'market_effects.dart';
 export 'market_form.dart' show formFormat;
 
-/// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart; Matt,
-/// 2026-11-20: "I would like users to be able to develop and submit their own plugins to our plugin marketplace and I'd
-/// like to be able to verify them for the store through a review process").
+/// What the relay checks of a plugin pack, "ghost-plugin/1", for the Marketplace's submissions (market.dart).
 ///
 /// The relay can't import the app, so what the two must agree on is written again here: canonical JSON and the nesting
 /// pass before it, the characters a pack's words may hold, the https and email addresses it may name, the PNG chunks of
@@ -40,7 +38,7 @@ abstract final class PackLimits {
 }
 
 /// The most issues one check keeps, the last of them saying how many more there were: the app's own number
-/// (lib/plugins/pack/manifest.dart), so the two say the same of a package with too many problems to list.
+/// (packages/uplink_plugin_kit/lib/manifest.dart), so the two say the same of a package with too many problems to list.
 const int packIssuesMost = 100;
 
 /// A plugin's id (3 to 24 lower-case letters and digits, a letter first), a version (three numbers, none with a
@@ -53,7 +51,7 @@ final RegExp packUsernamePattern = RegExp(r'^[a-z0-9][a-z0-9._]{2,19}$');
 
 /// Ids kept for the app's own plugins and places, and any id holding `uplink`, `ghost` or `gogho`.
 const Set<String> reservedPackIds = {
-  'notion', 'spotify', 'codes', 'kinds', 'spam', 'embeds', 'actions', 'replies', 'quiet', 'strangers', 'cleaner', 'translate', 'recordcall', 'scribe', //
+  'github', 'notion', 'spotify', 'codes', 'kinds', 'spam', 'embeds', 'actions', 'replies', 'quiet', 'strangers', 'cleaner', 'translate', 'recordcall', 'scribe', //
   'captions', 'watch', 'debt', 'political', 'sales', 'scams', 'reminders', 'food', 'deliveries', 'appointments', 'notices', 'other', //
   'ghost', 'ghostmessaging', 'official', 'admin', 'system', 'market', 'marketplace', 'store', 'plugin', 'plugins', 'settings', 'messages',
 };

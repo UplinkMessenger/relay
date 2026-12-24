@@ -1,3 +1,5 @@
+// Moving Stardust balances from the relay onto the blockchain: once only, and safely if it is stopped half way.
+// The command that does it is services/relay/tool/stardust_migrate.dart.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';

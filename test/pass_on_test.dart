@@ -8,8 +8,8 @@ import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/usage_pass.dart';
 import 'package:test/test.dart';
 
-/// What the app asks of others, passed on by the relay so they see its address and not the device's (Matt,
-/// 2026-12-04: "Close the three leaks"): usage events to PostHog (lib/usage_pass.dart) and a wallet's questions to a
+/// What the app asks of others, passed on by the relay so they see its address and not the device's: usage events to
+/// PostHog (lib/usage_pass.dart) and a wallet's questions to a
 /// chain's public servers (lib/chain_pass.dart), each only to the services named, with nothing of the asker's.
 void main() {
   late Relay relay;

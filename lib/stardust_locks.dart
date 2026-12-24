@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Stardust a person can see but not use yet (Matt, 2026-12-08: "Make new accounts have the funds locked but in the
-/// account so they can't interact with them but can see what they WILL get when their accounts have the right age and
-/// phone number so it's still enticing for new users").
+/// Stardust a person can see but not use yet.
 ///
 /// A locked amount is not part of anyone's total (handles.dart's souls): it can't be spent, sent or withdrawn, and the
 /// shop and the bridge never see it. It is kept here with what it waits for, and said to the app with the total
@@ -13,7 +11,7 @@ import 'dart:io';
 ///   ([grown], handles.dart's establishedPerson). It is given **free**, so it can be withdrawn (Matt chose
 ///   "Withdrawable"): a month's wait and a number of one's own are what stop it being farmed.
 /// - **friend** (a referral's reward, referrals.dart): the friend it was for verified a number never seen here before.
-///   It is given **bound** (Matt: "In the app only"), so referring people never pays out anything that leaves the app
+///   It is given **bound**, so referring people never pays out anything that leaves the app
 ///   (Apple's guideline 3.1.5(b) refuses crypto paid for getting others to download an app). A friend who never does
 ///   in time is [drop]ped, and what was locked for them with it.
 ///

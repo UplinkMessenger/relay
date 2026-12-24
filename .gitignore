@@ -1,3 +1,4 @@
+# What running and testing the relay leaves here: its data, and settings that hold an operator's secrets.
 .dart_tool/
 relay-data/
 # What the relay writes where it is started (`init`, and its tests): settings, and with them an operator's secrets.

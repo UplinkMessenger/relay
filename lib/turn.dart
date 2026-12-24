@@ -1,11 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-/// The media relay a call falls back on when two devices can't reach each other directly (Matt, 2026-11-21:
-/// "Sometimes calls are not negotiating in voice chats and I can't connect to another person, if p2p fails please
-/// connect over voice through the relay").
+/// The media relay a call falls back on when two devices can't reach each other directly.
 ///
-/// A call's sound and picture go device to device (WebRTC, lib/voice/rtc.dart in the app). Where both sit behind
+/// A call's sound and picture go device to device (WebRTC, packages/uplink_voice/lib/rtc.dart in the app). Where both sit behind
 /// routers that won't let a stranger's packets in (a phone on a mobile network, a strict office or hotel network), no
 /// direct path exists and the call never connects. A TURN server (coturn, on the box beside this relay) passes the
 /// packets between them instead. What it passes is still WebRTC's own encryption (DTLS-SRTP), keyed between the two
@@ -33,7 +31,7 @@ class TurnConfig {
   bool get on => secret.isNotEmpty && urls.isNotEmpty;
 
   /// `GHOST_TURN_SECRET`, `GHOST_TURN_URLS` (comma-separated) and `GHOST_TURN_TTL` (seconds), from the relay's
-  /// environment file (tool/deploy-relay.mjs --env).
+  /// environment file (tool/release/deploy-relay.mjs --env).
   factory TurnConfig.fromEnvironment(Map<String, String> env) {
     final ttl = int.tryParse((env['GHOST_TURN_TTL'] ?? '').trim());
     return TurnConfig(

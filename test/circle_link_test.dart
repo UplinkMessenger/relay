@@ -370,6 +370,7 @@ void main() {
       await start(c, [grant(c.id, room('1'))]);
       await net.pass(const Duration(seconds: 10));
       expect(o.fed.linkedWith(c.id), isTrue);
+      expect(c.fed.acceptedGrantRooms, {room('1')});
       final offers = o.fed.circleRelaysFor(room('1'));
       expect([for (final x in offers) (x.relay, x.owner, x.disk)], [(c.id, 'a' * 32, 1 << 30)]);
       expect(o.fed.circleRelaysFor(room('2')), isEmpty);

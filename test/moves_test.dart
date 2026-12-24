@@ -15,8 +15,8 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Starting over with new keys, the relay's part (stage 2 of the app's docs/COMPROMISE_RECOVERY.md; Matt, 2026-12-05,
-/// "Decided"): an identity that moved is refused and its connections closed, packets to it are not kept and their
+/// Starting over with new keys, the relay's part (stage 2 of the app's docs/COMPROMISE_RECOVERY.md): an identity that
+/// moved is refused and its connections closed, packets to it are not kept and their
 /// senders told, its username, claimed day, names before, linked handles and number go to the new id at once, souls and
 /// what was bought once the day's window closes uncontested; a contest freezes the username; "This wasn't me" from a
 /// listed device within the window; `acct-move` leaves a tombstone; and other relays learn it by federation.
@@ -91,7 +91,7 @@ void main() {
   group('the statement, held to the app\'s vectors', () {
     // The app's test/move_statement_test.dart writes them to ../test/vectors/move_v1.json; read from there where this
     // folder sits in the app's checkout, else from the copy beside this test (test/vectors/move_v1.json).
-    final app = File('../test/vectors/move_v1.json');
+    final app = File('../../test/vectors/move_v1.json');
     final v = jsonDecode((app.existsSync() ? app : File('test/vectors/move_v1.json')).readAsStringSync()) as Map<String, dynamic>;
     final now = DateTime.fromMillisecondsSinceEpoch(v['now'] as int, isUtc: true);
     String hex(List<int> b) => [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();

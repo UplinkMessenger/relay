@@ -237,6 +237,8 @@ class Relay {
     }
     try {
       if (segments.length == 1 && const {'readyz', 'livez'}.contains(segments.first)) {
+        // The drive is looked at seldom while nothing passes: what is said of it goes by a look just made (files.dart).
+        await hub?.traffic?.lookIfOld().timeout(const Duration(seconds: 2), onTimeout: () {});
         final shared = hub?.sharedReady ?? true;
         final degraded = (hub?.persistenceDegraded ?? false) || (files?.degraded ?? false);
         final low = hub?.traffic?.diskLow ?? false;
@@ -253,6 +255,9 @@ class Relay {
             'syncPending': hub?.handles?.pendingSync ?? 0, 'syncCommits': hub?.handles?.commits ?? 0,
             'syncConflicts': hub?.handles?.conflicts ?? 0, 'syncQuota': hub?.handles?.quotaRefusals ?? 0,
             'circleHistorySend': hub?.circles != null, 'circleHistoryReceive': hub?.federation?.circleStore?.keepGranted != null,
+            'circleAccepted': hub?.federation?.acceptedGrantRooms?.length,
+            'filesPending': files?.pendingPlacements ?? 0, 'filesCopyFailures': files?.copyFailures ?? 0,
+            'filesCopyMs': files?.lastCopyMs ?? 0, 'filesChunks': files?.placedChunks ?? 0, 'filesBelowTarget': files?.underReplicated ?? 0,
             'circleChunks': hub?.federation?.circleStore != null, 'circleMailbox': hub?.federation?.circleStore?.holdCopy != null,
             'historyAdmitted': hub?.circles?.admitted ?? 0, 'historyFailed': hub?.circles?.failed ?? 0,
             'historyRetries': hub?.circles?.retried ?? 0,

@@ -7,8 +7,8 @@ import 'files_roster.dart';
 import 'p256.dart';
 import 'sha256.dart';
 
-/// Souls sent from one person to another (GMFB-39, "Payments between friends"; Matt, 2026-11-23: "Tip souls in a
-/// chat"). Souls are the app's points and nothing else: this moves some of one person's to another, and never makes or
+/// Souls sent from one person to another (GMFB-39, "Payments between friends"). Souls are the app's points and
+/// nothing else: this moves some of one person's to another, and never makes or
 /// ends any (the moving itself is Handles.sendSouls, which keeps the counts).
 ///
 /// Two routes, each a POST with a small JSON body, signed by the asker's own hub key as feedback is: headers

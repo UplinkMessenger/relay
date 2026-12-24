@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 import 'fed_support.dart';
 
 /// One username directory for Uplink's official relays (GHOST_DIR_VIA, GHOST_DIR_FOR; docs/USERNAME_DIRECTORY.md in the
-/// app; Matt, 2026-12-06: "All official relays should work together in a mesh so usernames are not suffixed"): the box
+/// app): the box
 /// holds every username, the other relays pass `claim`, `release`, `name` and `whois` on to it over the link they keep.
 void main() {
   late FakeNet net;

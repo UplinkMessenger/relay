@@ -2,8 +2,7 @@ import 'package:ghost_relay/federation.dart';
 import 'package:ghost_relay/settings_file.dart';
 import 'package:test/test.dart';
 
-/// The relay's settings file (lib/settings_file.dart; Matt, 2026-12-06: "a binary ... which generates a config file
-/// with standard values that will connect it to our network").
+/// The relay's settings file (lib/settings_file.dart).
 void main() {
   test('a NAME=value file is read as the example writes it: comments, blanks, quotes and bad names passed over', () {
     expect(parseSettings('# a note\n\nPORT=9000\nGHOST_FED = list \nQUOTED="a b"\nSINGLE=\'x\'\n1BAD=no\nnoequals\n=empty\n'), {'PORT': '9000', 'GHOST_FED': 'list', 'QUOTED': 'a b', 'SINGLE': 'x'});

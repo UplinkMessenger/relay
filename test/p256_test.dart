@@ -1,3 +1,5 @@
+// The relay's signature check: known answers from the standard, forgeries, and the quicker sum against the older one,
+// which is kept in this file only to compare with.
 import 'dart:convert';
 import 'dart:math';
 

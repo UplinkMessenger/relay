@@ -1,6 +1,5 @@
-// The Marketplace's limits from the relay's environment (relay/lib/market.dart MarketConfig.fromEnvironment; Matt,
-// 2026-11-20: "I'd like to be able to verify them for the store through a review process"): each name's default, what a
-// value is held to, what is ignored, and that the deploy scripts know the names and the route.
+// The Marketplace's limits from the relay's environment (relay/lib/market.dart MarketConfig.fromEnvironment): each
+// name's default, what a value is held to, what is ignored, and that the deploy scripts know the names and the route.
 import 'dart:io';
 
 import 'package:ghost_relay/market.dart';
@@ -106,15 +105,15 @@ void main() {
     }
   });
 
-  test('tool/deploy-relay.mjs knows every name, and tool/deploy-site.mjs passes /market to the relay from every site', () {
+  test('tool/release/deploy-relay.mjs knows every name, and tool/release/deploy-site.mjs passes /market to the relay from every site', () {
     // In a clone of the relay alone the app's files aren't there (audit of 2026-12-11, L30).
-    if (!File('../tool/deploy-relay.mjs').existsSync() || !File('../tool/deploy-site.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../tool/deploy-relay.mjs, ../tool/deploy-site.mjs)");
-    final known = File('../tool/deploy-relay.mjs').readAsStringSync();
+    if (!File('../../tool/release/deploy-relay.mjs').existsSync() || !File('../../tool/release/deploy-site.mjs').existsSync()) return markTestSkipped("needs the app's repository beside this one (../../tool/release/deploy-relay.mjs, ../../tool/release/deploy-site.mjs)");
+    final known = File('../../tool/release/deploy-relay.mjs').readAsStringSync();
     for (final n in MarketConfig.names) {
       expect(known, contains('$n:'), reason: n);
     }
     expect(known, contains("GHOST_MARKET_REVIEW_KEYS: 'base64 public keys of 44 characters, commas between'"));
-    final site = File('../tool/deploy-site.mjs').readAsStringSync();
+    final site = File('../../tool/release/deploy-site.mjs').readAsStringSync();
     expect('@files path /files /files/* /share /share/* /rewards /rewards/* /feedback /bounty /souls/* /market /market/*'.allMatches(site), hasLength(4), reason: 'satellite.im\'s block, gogho.st\'s, ghost-sms.com\'s and deepspaceshipping.co\'s');
     expect(RegExp(r'@files path /files /files/\* /feedback\n').hasMatch(site), isFalse, reason: 'no block left without it');
     // Caddy's MB is 1,000,000 bytes: the relay's clamp on a body (MAX_BODY's most, and Files' 10 << 20) is 10 MiB, so is Caddy's.

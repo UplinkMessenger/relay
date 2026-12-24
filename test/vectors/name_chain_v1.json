@@ -1,5 +1,5 @@
 {
-  "about": "A claim and a release signed for UplinkNames (contracts/stardust/src/UplinkNames.sol, signedBytes): the words, chain id (32 bytes), contract (20), op (1: claim, 2: release), name hash (32), compressed key (33), nonce (8), deadline (8), all big end first; the key signs the SHA-256 with P-256. The contract takes either s of a signature. Made by a script with the Python cryptography library, private key 0xa11ce.",
+  "about": "A claim and a release signed for UplinkNames (UplinkMessenger/contracts src/UplinkNames.sol, signedBytes): the words, chain id (32 bytes), contract (20), op (1: claim, 2: release), name hash (32), compressed key (33), nonce (8), deadline (8), all big end first; the key signs the SHA-256 with P-256. The contract takes either s of a signature. Made by a script with the Python cryptography library, private key 0xa11ce.",
   "chain": 10143,
   "contract": "0x5fbdb2315678afecb367f032d93f642f64180aa3",
   "name": "matt",

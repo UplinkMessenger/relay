@@ -7,9 +7,8 @@ import 'package:ghost_relay/relay.dart';
 import 'package:ghost_relay/sha256.dart';
 import 'package:test/test.dart';
 
-/// Feedback from the app filed in Notion (feedback.dart; Matt, 2026-11-19: "wire up notion to create user feedback
-/// tickets ... upload screenshots ... optionally provide their username automatically so we can give out bug
-/// bounties"). Notion is stood in for: each call it was made is kept, and it answers as Notion does.
+/// Feedback from the app filed in Notion (feedback.dart). Notion is stood in for: each call it was made is kept, and
+/// it answers as Notion does.
 class _Sender {
   _Sender(int n) : scalar = List.generate(32, (i) => (n * 37 + i * 5 + 3) & 0xff) {
     key = P256.publicOf(scalar);
@@ -114,8 +113,8 @@ void main() {
     expect(p['Screenshots']['files'], [{'type': 'file_upload', 'file_upload': {'id': 'up1'}, 'name': 'call.png'}]);
     final blocks = page['children'] as List;
     expect(blocks.where((b) => b['type'] == 'paragraph'), hasLength(2));
-    // Who sent it, by what stays theirs as the name changes (Matt, 2026-11-20: "tie users names to their accounts ... so
-    // that we can give out bug bounties properly"): her id, which the admin page gives souls to, and her account.
+    // Who sent it, by what stays theirs as the name changes: her id, which the admin page gives souls to, and her
+    // account.
     expect(blocks.first['type'], 'callout');
     expect(blocks.first['callout']['rich_text'][0]['text']['content'], 'Reporter: @maya · Uplink id ${maya.id} · account 0x00000000000000000000000000000000000000aa');
     expect(blocks.last, {'object': 'block', 'type': 'image', 'image': {'type': 'file_upload', 'file_upload': {'id': 'up1'}}});

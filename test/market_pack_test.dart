@@ -1,7 +1,6 @@
-// The relay's copy of what it checks in a plugin pack (lib/market_pack.dart; Matt, 2026-11-20: "I would like users to be
-// able to develop and submit their own plugins to our plugin marketplace and I'd like to be able to verify them for the
-// store through a review process"), held to the same vectors and cases as the app's lib/plugins/pack/, and its lists
-// to the app's own, read out of the plugin kit's format.dart (../packages/uplink_plugin_kit/lib/format.dart, since 2026-12-10).
+// The relay's copy of what it checks in a plugin pack (lib/market_pack.dart), held to the same vectors and cases as
+// the app's lib/plugins/pack/, and its lists
+// to the app's own, read out of the plugin kit's format.dart (../../packages/uplink_plugin_kit/lib/format.dart, since 2026-12-10).
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -103,7 +102,7 @@ void main() {
 
   test('form schema matches the author kit and excludes SMS rules', () {
     expect(File('lib/market_form.dart').readAsStringSync(),
-        File('../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
+        File('../../packages/uplink_plugin_kit/lib/forms.dart').readAsStringSync());
     final form = pack(changes: {
       'format': formFormat, 'permissions': ['write'],
       'rules': <String,Object?>{'form': {'fields': [{'id':'detail', 'kind':'text', 'label':'Detail'}], 'template':'{detail}'}}
@@ -113,7 +112,7 @@ void main() {
     expect(issues(form), contains(('bad_form','rules.form')));
   });
   group('canonical JSON', () {
-    // The app's vectors (lib/plugins/pack/canonical.dart): the relay's copy must give the same bytes and hashes.
+    // The app's vectors (packages/uplink_plugin_kit/lib/canonical.dart): the relay's copy must give the same bytes and hashes.
     final vectors = [
       (r'{"b":1,"a":[true,false,null],"c":{"y":"é\"\\\n","x":-5}}', r'{"a":[true,false,null],"b":1,"c":{"x":-5,"y":"é\"\\\n"}}', 57, '4157b09b53d6d810c08dc572c9b40fdb8ea1b09626f8a5a7b13e7aef2899b5fd'),
       (r'{"z":"\u0001\t\u001f","emoji":"👻","slash":"a/b","lt":"<&>"}', r'{"emoji":"👻","lt":"<&>","slash":"a/b","z":"\u0001\t\u001f"}', 62, '45b8ee121777576252e347968447e5cddbc0772ab78c5b729744d2a8130965f0'),
@@ -216,13 +215,22 @@ void main() {
 
     final mine = appFixtures();
     test('are the app\'s test/fixtures/packs byte for byte', () {
-      for (final MapEntry(key: name, value: bytes) in mine.entries) {
-        expect(examplePacks.containsKey(name), isTrue, reason: '$name: a fixture the relay\'s tests don\'t know');
-        expect(utf8.decode(bytes), examplePacks[name], reason: name);
+      // The app also keeps the legacy My Turn pack for migration tests. It lacks the store metadata.
+      expect(mine.keys.toSet(), {...examplePacks.keys, 'myturn'});
+      final myTurn = mine['myturn']!;
+      expect(hexOf(sha256(myTurn)), '87731081073bf68c4e003189a562a8a152695045f10044a245f2703ae80fd196');
+      expect(issues(jsonDecode(utf8.decode(myTurn))), [
+        ('missing', 'icon'),
+        ('missing', 'developer'),
+        ('missing', 'support'),
+      ], reason: 'myturn');
+
+      for (final MapEntry(key: name, value: text) in examplePacks.entries) {
+        final bytes = mine[name]!;
+        expect(utf8.decode(bytes), text, reason: name);
         expect(issues(jsonDecode(utf8.decode(canonicalBytes(jsonDecode(utf8.decode(bytes)))))), [('id_example', 'id')], reason: name);
       }
-      expect(mine.keys.toSet(), examplePacks.keys.toSet());
-    }, skip: mine.isEmpty ? '../test/fixtures/packs isn\'t on this branch yet (the app\'s, merged first)' : null);
+    }, skip: mine.isEmpty ? '../../test/fixtures/packs isn\'t on this branch yet (the app\'s, merged first)' : null);
   });
 
   group('each issue the relay gives', () {
@@ -369,7 +377,7 @@ void main() {
   });
 
   group('the vocabularies', () {
-    final file = File('../packages/uplink_plugin_kit/lib/format.dart');
+    final file = File('../../packages/uplink_plugin_kit/lib/format.dart');
     final there = file.existsSync();
     test('are the app\'s own lists, read out of the plugin kit\'s format.dart', () {
       final src = file.readAsStringSync();
@@ -380,7 +388,8 @@ void main() {
       }
 
       expect(listOf('reservedPackIds').toSet(), reservedPackIds);
-      expect(reservedPackIds, hasLength(38));
+      expect(reservedPackIds, contains('github'));
+      expect(reservedPackIds, hasLength(39));
       expect(listOf('examplePackIds').toSet(), examplePackIds);
       expect(listOf('reservedDeveloperWords'), reservedDeveloperWords);
       expect(listOf('packHues'), packHues);

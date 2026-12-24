@@ -8,18 +8,18 @@ import 'dart:typed_data';
 import 'circle_relays.dart';
 import 'files_roster.dart';
 import 'hub.dart';
+import 'kept_whole.dart' show KeptWhole;
 import 'p256.dart';
 import 'replays.dart';
 import 'sha256.dart';
 import 'storage_pay.dart' show PlacedChunk;
 import 'traffic.dart';
 
-/// A Files space's store (Matt, 2026-11-17: "add full functionality for filesharing in a space when the space is
-/// designated a Files Space"). A Files space has to work while whoever added a file is away, and the hub holds nothing
+/// A Files space's store. A Files space has to work while whoever added a file is away, and the hub holds nothing
 /// for a room, so the files are kept here, on the relay's disk, under `/files/<space>`.
 ///
 /// - **What it sees.** Blobs and their sizes, and the hub name of whoever wrote each. Every file is sealed on the phone
-///   before it leaves (AES-256-GCM in chunks, lib/net/file_seal.dart in the app) with a key in the file's own
+///   before it leaves (AES-256-GCM in chunks, packages/uplink_crypto/lib/file_seal.dart in the app) with a key in the file's own
 ///   description, and that description is sealed in turn with a key made from the space's seed, which never comes
 ///   here. The list of what a space holds is a log of sealed operations it keeps in order and hands back.
 /// - **Who gets in.** Every request carries `Authorization: Ghost <token>`, the space's token, made from its seed; the
@@ -48,13 +48,14 @@ import 'traffic.dart';
 /// Layout: `<dir>/<space>/meta.json` (its token's hash, owner, blobs), `log.jsonl` (one sealed operation a line), and
 /// `blobs/<id>` (`<id>.part` while it is being written).
 class Files {
-  Files({required this.dir, this.config = const FilesConfig(), DateTime Function()? now, Random? random, this.verbose = false, this.traffic, this.circles})
+  Files({required this.dir, this.config = const FilesConfig(), DateTime Function()? now, Random? random, this.verbose = false, this.traffic, this.circles, this.saveDelay = const Duration(seconds: 2)})
       : _now = now ?? DateTime.now,
         _random = random ?? Random.secure();
 
   final Directory dir;
   final FilesConfig config;
   final bool verbose;
+  final Duration saveDelay;
 
   /// A circle relay's caps and counts (traffic.dart): a blob's bytes wait their turn both ways and count against the
   /// month, by space; no new file is taken at the month's cap or while the drive is nearly full. None on the official
@@ -148,6 +149,9 @@ class Files {
   Timer? _sweeper;
 
   int get spaces => _spaces.length;
+  int get pendingPlacements => _activePlaces + _placements.length;
+  int underReplicated = 0, copyFailures = 0, lastCopyMs = 0, placedChunks = 0;
+  int _short(_Chunk c) => c.relays.length < copies ? 1 : 0;
 
   /// Bytes held (files and lists), and promised to blobs still being written, across every space.
   int get used => _used;
@@ -211,7 +215,7 @@ class Files {
       final meta = File('${e.path}/meta.json');
       if (!meta.existsSync()) continue;
       try {
-        final s = _Space.fromJson(id!, jsonDecode(meta.readAsStringSync()) as Map);
+        final s = _Space.fromJson(id!, KeptWhole.read(meta) as Map);
         // What a blob being written has is no more than the last save said: a piece written since may be one whose
         // signature was never checked (the relay stopped in the middle of it), so the file is cut back to that.
         for (final b in s.blobs.values.where((b) => !b.done)) {
@@ -239,6 +243,17 @@ class Files {
         }
         s.blobs.removeWhere((_, b) => b.done && !b.placed && !_blobFile(id, b.id).existsSync());
         _spaces[id] = s;
+        for (final b in s.blobs.values) {
+          if (b.placed) s.placedBytes += b.size;
+          if (s.circle == null) continue;
+          for (final c in b.chunks ?? const <_Chunk>[]) {
+            placedChunks++;
+            underReplicated += _short(c);
+            for (final r in c.relays) {
+              _retain(r, r.isEmpty ? s.id : s.circle!, c);
+            }
+          }
+        }
         _used += s.used - _placedOf(s) + _keptChunksOf(s);
         final room = s.circle;
         if (room != null) _placedIn[room] = (_placedIn[room] ?? 0) + _placedOf(s);
@@ -254,6 +269,8 @@ class Files {
   final _unsaved = <String>{};
   bool get degraded => _unsaved.isNotEmpty;
 
+  KeptWhole _keptOf(_Space s) => s.kept ??= KeptWhole(File('${_dirOf(s.id).path}/meta.json'));
+
   bool _saveNow(_Space s) {
     s.saver?.cancel();
     s.saver = null;
@@ -262,24 +279,44 @@ class Files {
       _unsaved.remove(s.id);
       return true;
     }
-    try {
-      final d = _dirOf(s.id)..createSync(recursive: true);
-      final tmp = File('${d.path}/meta.json.tmp')..writeAsStringSync(jsonEncode(s.toJson()));
-      tmp.renameSync('${d.path}/meta.json');
+    if (_keptOf(s).now(s.toJson())) {
+      s.published();
       _unsaved.remove(s.id);
       return true;
-    } catch (err) {
-      stderr.writeln('files: ${s.id.substring(0, 6)}/meta.json could not be written: $err');
-      _unsaved.add(s.id);
-      if (_sweeper != null) _saveSoon(s);
-      return false;
     }
+    _unsaved.add(s.id);
+    if (_sweeper != null) _saveSoon(s);
+    return false;
   }
 
-  /// Writes [s]'s meta.json within two seconds of its first change, so a run of pieces or log lines is one write.
+  /// Writes [s]'s meta.json off the relay isolate via [KeptWhole.soon]; any newer [_saveNow] supersedes it atomically.
+  void _saveAsync(_Space s) {
+    s.saver?.cancel();
+    s.saver = null;
+    if (s.removed) {
+      _unsaved.remove(s.id);
+      return;
+    }
+    final kept = _keptOf(s);
+    final pending = kept.soon(() => s.toJson(), done: () {
+      if (s.removed) return;
+      s.published();
+      _unsaved.remove(s.id);
+    });
+    _track(pending.then((_) {
+      if (s.removed) {
+        _unsaved.remove(s.id);
+        return;
+      }
+      if (kept.degraded) _unsaved.add(s.id);
+    }));
+  }
+
+  /// Writes [s]'s meta.json within [saveDelay] of its first change, off the relay isolate, so a run of pieces or log
+  /// lines is one write.
   void _saveSoon(_Space s) {
     if (s.removed) return;
-    s.saver ??= Timer(const Duration(seconds: 2), () => _saveNow(s));
+    s.saver ??= Timer(saveDelay, () => _saveAsync(s));
   }
 
   // --- answering -------------------------------------------------------------------------------------------------------
@@ -329,7 +366,7 @@ class Files {
   /// the space's newest. The last one checked is remembered (by its bytes and its signature's lower twin), so a device
   /// deleting again costs no signature checks.
   ///
-  /// What may follow (Matt, 2026-11-17: "Finish the missing pieces that went unfinished"): an admin's grant from the
+  /// What may follow: an admin's grant from the
   /// owner has no version and can't be withdrawn, so a demoted admin still holds one and can sign a roster that checks
   /// out, naming themselves admin again, at any version. Kept as the newest, it would have refused the owner's real
   /// rosters for good. So: never older than the newest believed, and at the same version only the same bytes; a newer
@@ -475,7 +512,7 @@ class Files {
   /// with the rest of the request by [who]): `{v, h, ad, g}`, its version, the SHA-256 of its signed bytes, the hub ids
   /// of its admins, and from an admin the owner's grant making them one. Not the roster: who has which role, the bans
   /// and mutes are for the space's members to know, and the relay needs them only to judge a moderator's delete
-  /// ([_rosterOf]), which sends the roster then (Matt, 2026-11-17: "Finish the missing pieces that went unfinished").
+  /// ([_rosterOf]), which sends the roster then.
   ///
   /// The owner's word is the last, at any version, lower too, so a version an admin pushed ahead (a demoted one still
   /// holding the owner's old grant) is undone when the owner's device next opens the space. An admin's, one version on
@@ -743,8 +780,7 @@ class Files {
         if (!_allowed(who.id)) return _refuse(r, HttpStatus.tooManyRequests, 'Slow down.');
         // One entry at a time per space: two written at once were both given the same number (the next number was
         // taken before the line was written, the line written, and only then the number moved on), and a device
-        // reading the log skipped the second as one it had (Matt, 2026-11-17: "Finish the missing pieces that went
-        // unfinished").
+        // reading the log skipped the second as one it had.
         final turn = Completer<void>();
         final before = s.appending;
         s.appending = turn.future;
@@ -795,6 +831,12 @@ class Files {
       case 'blobs' when parts.length == 2 && method == 'POST':
         final body = await _small(r, 1024);
         if (body == null) return _refuse(r, HttpStatus.requestEntityTooLarge, 'Too big.');
+        if (traffic case final t?) {
+          // The drive is looked at seldom while nothing passes: whether a file has room goes by a look just made, or by
+          // the last one where the drive takes its time.
+          await t.lookIfOld().timeout(const Duration(seconds: 2), onTimeout: () {});
+          if (s.removed) return _refuse(r, HttpStatus.notFound, 'No such space.');
+        }
         final who = _who(r, hexOf(sha256(body)));
         if (who == null) return _unsigned(r);
         if (!_allowed(who.id)) return _refuse(r, HttpStatus.tooManyRequests, 'Slow down.');
@@ -870,6 +912,7 @@ class Files {
           if (b.done) return _answer(r, HttpStatus.ok, {'have': b.have, 'done': true});
           if (b.writing || b.have != b.size) return _refuse(r, HttpStatus.conflict, 'Not all of it is here yet.');
           await _blobFile(s.id, b.id, part: true).rename(_blobFile(s.id, b.id).path);
+          if (s.removed || s.blobs[b.id] != b) return _refuse(r, HttpStatus.notFound, 'No such file.');
           b.done = true;
           if (!_saveNow(s)) return _refuse(r, HttpStatus.insufficientStorage, 'Metadata pending.');
           _placeOnCircle(s, b);
@@ -888,8 +931,7 @@ class Files {
     final after = r.uri.queryParameters['after'];
     if (after != null && int.tryParse(after) != s.seq) {
       // Not written, so not counted against the writer's writes a minute: someone appending without pause can't use up
-      // a newer app's writes by having each land a moment too late (Matt, 2026-11-17: "Finish the missing pieces that
-      // went unfinished").
+      // a newer app's writes by having each land a moment too late.
       _refund(who.id);
       return (HttpStatus.conflict, <String, Object?>{'err': 'The list has moved on. Read it again.', 'seq': s.seq});
     }
@@ -945,10 +987,9 @@ class Files {
         // This relay puts an entry sent with `?after=` only right there (a newer app reads a signed entry out of its
         // place as moved, then); 0.9.2 reads past it.
         'cas': 1,
-        // Uploads not finished yet, each holding its room until it is or is let go (a day after its last piece; Matt,
-        // 2026-11-21: "I need a way to see partially uploaded files, the oddysey uploaded partially but then
-        // disconnected when I restarted the app it stopped uploading but kept the space reserved"). Only what the relay
-        // knows: its id, who started it, its size, how much is here and when it last moved; the name is sealed in the
+        // Uploads not finished yet, each holding its room until it is or is let go (a day after its last piece). Only
+        // what the relay knows: its id, who started it, its size, how much is here and when it last moved; the name
+        // is sealed in the
         // device's own queue. The newest hundred.
         'parts': [
           for (final b in (s.blobs.values.where((b) => !b.done).toList()..sort((a, b) => b.at.compareTo(a.at))).take(100))
@@ -1084,10 +1125,17 @@ class Files {
 
   // --- circle relays ---------------------------------------------------------------------------------------------------
 
-  /// Lets every file being placed, and every chunk being let go, finish: for a test, and before a stop.
+  /// Lets every file being placed, every chunk being let go, and every background metadata write finish: for a test,
+  /// and before a stop.
   Future<void> settled() async {
-    while (_placing.isNotEmpty) {
-      await Future.wait(_placing.toList());
+    while (true) {
+      final pending = <Future<void>>[
+        ..._placing,
+        for (final s in _spaces.values)
+          if (s.kept != null && s.kept!.waiting) s.kept!.settled(),
+      ];
+      if (pending.isEmpty) break;
+      await Future.wait(pending);
     }
   }
 
@@ -1097,12 +1145,50 @@ class Files {
   }
 
   /// Bytes of [s]'s files kept on its circle's relays.
-  int _placedOf(_Space s) {
-    var n = 0;
-    for (final b in s.blobs.values) {
-      if (b.placed) n += b.size;
+  int _placedOf(_Space s) => s.placedBytes;
+
+  // The persisted manifests own references. Rebuild on startup, and pin each
+  // pending put before awaiting it. Two blobs can contain byte-identical chunks.
+  final _refs = <(String, String, String), Set<_Chunk>>{};
+  final _deleting = <(String, String, String), Future<void>>{};
+  void _retain(String relay, String scope, _Chunk c) {
+    (_refs[(relay, scope, c.hash)] ??= {}).add(c);
+  }
+
+  void _release(String relay, String scope, _Chunk c, {bool delete = true}) {
+    final key = (relay, scope, c.hash);
+    final refs = _refs[key];
+    if (refs == null || !refs.remove(c) || refs.isNotEmpty) return;
+    _refs.remove(key);
+    if (!delete) return;
+    if (relay.isEmpty) {
+      try {
+        _chunkFile(scope, c.hash).deleteSync();
+      } catch (_) {}
+    } else if (circles != null) {
+      final removing = _deleteRemote(relay, scope, c.hash);
+      _deleting[key] = removing;
+      _track(removing.whenComplete(() => _deleting.remove(key)));
     }
-    return n;
+  }
+
+  Future<void> _deleteRemote(String relay, String room, String hash) async {
+    try {
+      await circles!.del(relay, room, hash);
+    } catch (_) {
+      // A failed removal leaves an extra copy. Never discard another holder.
+    }
+  }
+
+  Future<bool> _putRef(String relay, String room, _Chunk c, Uint8List bytes) async {
+    _retain(relay, room, c);
+    try {
+      final deleting = _deleting[(relay, room, c.hash)];
+      if (deleting != null) await deleting;
+      if (await circles!.put(relay, room, c.hash, bytes) == ChunkStatus.ok) return true;
+    } catch (_) {}
+    _release(relay, room, c, delete: false);
+    return false;
   }
 
   /// The circle a space is, as its owner's app says when it opens it (`circle` in the PUT's body: the circle's room
@@ -1205,79 +1291,159 @@ class Files {
     return r;
   }
 
-  /// Places [b], just finished, on [s]'s circle's relays: a circle's files go on its own relays' shares first, and are
-  /// kept here only where they have no room (section 9).
+  /// Offer a finished upload to its circle's relays, retaining a local copy
+  /// for each chunk with fewer than two remote holders.
   void _placeOnCircle(_Space s, _Blob b) {
     if (circles == null || s.circle == null || b.placed) return;
     if (_relaysOf(s).isEmpty) return;
-    _track(_place(s, b));
+    _placements.add((s, b));
+    _pumpPlacements();
+  }
+
+  // Up to four chunks in memory for placement and two writes per chunk.
+  // Skip a busy circle while other circles have queued work.
+  final _placements = <(_Space, _Blob)>[];
+  final _activeByCircle = <String, int>{};
+  int _activePlaces = 0;
+  void _pumpPlacements() {
+    while (_activePlaces < 4 && _placements.isNotEmpty) {
+      final i = _placements.indexWhere((p) => (_activeByCircle[p.$1.circle] ?? 0) < 2);
+      if (i == -1) break;
+      final (s, b) = _placements.removeAt(i);
+      final room = s.circle;
+      if (room == null || s.removed || s.blobs[b.id] != b || b.placed) continue;
+      _activePlaces++;
+      _activeByCircle[room] = (_activeByCircle[room] ?? 0) + 1;
+      final elapsed = Stopwatch()..start();
+      _track(_place(s, b).catchError((Object e) {
+        _say('placement deferred: ${e.runtimeType}');
+      }).whenComplete(() {
+        lastCopyMs = elapsed.elapsedMilliseconds;
+        if (!b.placed && !s.removed && s.blobs[b.id] == b) copyFailures++;
+        _activePlaces--;
+        final left = _activeByCircle[room]! - 1;
+        if (left == 0) {
+          _activeByCircle.remove(room);
+        } else {
+          _activeByCircle[room] = left;
+        }
+        _pumpPlacements();
+      }));
+    }
   }
 
   /// Puts [b]'s chunks on [s]'s circle's relays, each on [copies] of them where there are that many and they have room
-  /// ([CircleRelayLink.room]; never one that wants its room back), the ones with most room first. Once every chunk is
-  /// on at least one, the index is kept in the blob and the file here is let go; otherwise what was put is taken back
-  /// and the file stays here.
+  /// ([CircleRelayLink.room]; never one that wants its room back), the ones with most room first. Publish the
+  /// index only after every chunk has two holders. On failure the original upload stays intact.
   Future<void> _place(_Space s, _Blob b) async {
-    final link = circles!, room = s.circle!;
+    final room = s.circle!;
     final left = <String, int>{};
     final avoid = avoidPlacing?.call() ?? const <String>{};
-    for (final o in _relaysOf(s)) {
-      if (avoid.contains(o.relay)) continue;
-      final r = await _askRoom(o.relay, room);
-      if (r.status == ChunkStatus.ok && r.over == 0 && r.left > 0) left[o.relay] = r.left;
+    final candidates = {for (final o in _relaysOf(s)) if (!avoid.contains(o.relay)) o.relay};
+    final offers = await Future.wait(candidates.map((relay) async {
+      try {
+        return await _askRoom(relay, room);
+      } catch (_) {
+        return const ChunkRoom(ChunkStatus.full);
+      }
+    }));
+    for (final (i, relay) in candidates.indexed) {
+      final r = offers[i];
+      if (r.status == ChunkStatus.ok && r.over == 0 && r.left > 0) left[relay] = r.left;
     }
     if (left.isEmpty) return;
     final chunks = <_Chunk>[];
     final want = (b.size + chunkBytes - 1) ~/ chunkBytes;
+    var keptHere = 0;
     RandomAccessFile? raf;
     try {
       raf = await _blobFile(s.id, b.id).open();
       for (var at = 0; at < b.size; at += chunkBytes) {
         if (s.removed || s.blobs[b.id] != b) break;
         final bytes = await raf.read(min(chunkBytes, b.size - at));
+        if (bytes.length != min(chunkBytes, b.size - at)) break;
         final hash = hexOf(sha256(bytes));
         final order = left.keys.where((k) => left[k]! >= bytes.length).toList()..sort((x, y) => left[y]!.compareTo(left[x]!));
-        final holders = <String>[];
-        for (final relay in order) {
-          if (holders.length >= copies) break;
-          if (await link.put(relay, room, hash, bytes) == ChunkStatus.ok) {
-            holders.add(relay);
-            left[relay] = left[relay]! - bytes.length;
-          } else {
-            // Full, or not reachable: not asked again for this file.
-            left[relay] = 0;
+        final c = _Chunk(hash, []);
+        for (var i = 0; i < order.length && c.relays.length < copies;) {
+          final batch = order.skip(i).take(copies - c.relays.length).toList();
+          i += batch.length;
+          final stored = await Future.wait(batch.map((r) => _putRef(r, room, c, bytes)));
+          for (final (j, relay) in batch.indexed) {
+            if (stored[j]) c.relays.add(relay);
+            left[relay] = stored[j] ? left[relay]! - bytes.length : 0;
           }
         }
-        if (holders.isEmpty) break;
-        chunks.add(_Chunk(hash, holders));
+        if (c.relays.isEmpty) break;
+        chunks.add(c);
+        // The whole upload is still charged to this store. Keep that
+        // reservation for any local fallback, last in download order.
+        if (c.relays.length < copies) {
+          await _keepLocal(s, b, c, bytes);
+          c.relays.add('');
+          keptHere += bytes.length;
+        }
       }
     } catch (err) {
       _say('${s.id.substring(0, 6)} placing ${b.id.substring(0, 6)}: $err');
     } finally {
       await raf?.close();
     }
-    if (chunks.length != want || s.removed || s.blobs[b.id] != b || b.placed) {
+    final complete = chunks.length == want && chunks.every((c) => c.relays.length >= copies) &&
+        !s.removed && s.circle == room && s.blobs[b.id] == b && !b.placed;
+    if (complete) b.chunks = chunks;
+    if (!complete || !_saveNow(s)) {
+      if (complete) b.chunks = null;
       for (final c in chunks) {
         for (final relay in c.relays) {
-          _track(link.del(relay, room, c.hash).then((_) {}));
+          _release(relay, relay.isEmpty ? s.id : room, c);
         }
       }
       return;
     }
-    b.chunks = chunks;
-    if (!_saveNow(s)) {
-      b.chunks = null;
-      return;
+    for (final c in chunks) {
+      placedChunks++;
+      underReplicated += _short(c);
     }
-    _used -= b.size;
+    s.placedBytes += b.size;
+    _used -= b.size - keptHere;
     _placedIn[room] = (_placedIn[room] ?? 0) + b.size;
     try {
       _blobFile(s.id, b.id).deleteSync();
     } catch (_) {}
-    _say('${s.id.substring(0, 6)} placed ${b.id.substring(0, 6)} on ${{for (final c in chunks) ...c.relays}.length} circle relays');
+    _say('${s.id.substring(0, 6)} placed ${b.id.substring(0, 6)} on ${{for (final c in chunks) ...c.relays.where((r) => r.isNotEmpty)}.length} circle relays');
   }
 
-  /// Where a chunk of a placed file moved back here is kept.
+  /// Space-scoped, shared by duplicate chunks. Stage separately for concurrent
+  /// uploads and publish the bytes and reference together after the flush.
+  Future<void> _keepLocal(_Space s, _Blob b, _Chunk c, Uint8List bytes) async {
+    final file = _chunkFile(s.id, c.hash);
+    final tmp = File('${file.path}.${b.id}.part');
+    await file.parent.create(recursive: true);
+    try {
+      await tmp.writeAsBytes(bytes, flush: true);
+      tmp.renameSync(file.path);
+      _retain('', s.id, c);
+    } finally {
+      if (tmp.existsSync()) tmp.deleteSync();
+    }
+  }
+
+  /// Rebalancing has no upload reservation. Claim disk before the first
+  /// await so concurrent uploads cannot use the same space.
+  Future<bool> _addLocalCopy(_Space s, _Blob b, _Chunk c, Uint8List bytes) async {
+    if (c.relays.contains('') || _used + bytes.length > config.total) return false;
+    _used += bytes.length;
+    try {
+      await _keepLocal(s, b, c, bytes);
+      return true;
+    } catch (_) {
+      _used -= bytes.length;
+      return false;
+    }
+  }
+
+  /// Where a local fallback or a chunk moved back here is kept.
   File _chunkFile(String space, String hash) => File('${dir.path}/$space/chunks/$hash');
 
   /// How long chunk [i] of [b] is.
@@ -1303,17 +1469,14 @@ class Files {
     if (room == null || chunks == null) return;
     final left = (_placedIn[room] ?? 0) - b.size;
     left > 0 ? _placedIn[room] = left : _placedIn.remove(room);
-    final link = circles;
+    s.placedBytes -= b.size;
     for (var i = 0; i < chunks.length; i++) {
-      for (final relay in chunks[i].relays) {
-        if (relay.isEmpty) {
-          if (here) _used -= _chunkLength(b, i);
-          try {
-            _chunkFile(s.id, chunks[i].hash).deleteSync();
-          } catch (_) {}
-        } else if (link != null) {
-          _track(link.del(relay, room, chunks[i].hash).then((_) {}));
-        }
+      final c = chunks[i];
+      placedChunks--;
+      underReplicated -= _short(c);
+      for (final relay in c.relays) {
+        if (relay.isEmpty && here) _used -= _chunkLength(b, i);
+        s.afterPublish.add(() => _release(relay, relay.isEmpty ? s.id : room, c));
       }
     }
   }
@@ -1345,7 +1508,8 @@ class Files {
 
   Future<Uint8List?> _fetchChunkNow(_Space s, _Chunk c, [List<String>? from]) async {
     final link = circles, room = s.circle;
-    for (final relay in from ?? c.relays) {
+    // Rebalancing may change the manifest while a down host times out.
+    for (final relay in from ?? c.relays.toList()) {
       try {
         Uint8List? bytes;
         if (relay.isEmpty) {
@@ -1365,16 +1529,27 @@ class Files {
   /// asked its room for the circle, and where it says it is `over`, that much of the circle's chunks on it go to
   /// another of the circle's relays with room that doesn't hold them already, else back here, else (where another
   /// copy is left) are only let go there. Run with every sweep.
-  Future<void> rebalance() async {
+  Future<void>? _balancing;
+  int _repairStart = 0;
+  Future<void> rebalance() => _balancing ??= _rebalance().whenComplete(() => _balancing = null);
+  Future<void> _rebalance() async {
     final link = circles;
     if (link == null) return;
     final holding = <String, Set<String>>{};
+    // Older manifests may have only one holder. Rotate through a bounded
+    // sample each sweep, retaining the original until the repair is durable.
+    final repairs = <(_Space, _Blob, _Chunk, int)>[];
+    var short = 0;
     for (final s in _spaces.values) {
       final room = s.circle;
       if (room == null) continue;
       for (final b in s.blobs.values) {
-        for (final c in b.chunks ?? const <_Chunk>[]) {
+        final chunks = b.chunks;
+        if (chunks == null) continue;
+        for (var i = 0; i < chunks.length; i++) {
+          final c = chunks[i];
           holding.putIfAbsent(room, () => {}).addAll(c.relays.where((r) => r.isNotEmpty));
+          if (c.relays.length < copies && short++ >= _repairStart && repairs.length < 16) repairs.add((s, b, c, _chunkLength(b, i)));
         }
       }
     }
@@ -1384,11 +1559,52 @@ class Files {
         if (r.status == ChunkStatus.ok && r.over > 0) await _moveOff(room, relay, r.over);
       }
     }
+    _repairStart = _repairStart + repairs.length >= short ? 0 : _repairStart + repairs.length;
+    final avoid = avoidPlacing?.call() ?? const <String>{};
+    for (final (s, b, c, size) in repairs) {
+      if (pendingPlacements > 0) break;
+      final room = s.circle!;
+      bool current() => !s.removed && s.blobs[b.id] == b && s.circle == room && c.relays.length < copies;
+      if (!current() || _unsaved.contains(s.id)) continue;
+      final targets = _relaysOf(s).map((o) => o.relay).where((r) => !avoid.contains(r) && !c.relays.contains(r)).toSet();
+      // As on first placement, prefer a second volunteer, then this store.
+      if (!c.relays.contains('') && _used + size <= config.total) targets.add('');
+      if (targets.isEmpty) continue;
+      final bytes = await _fetchChunk(s, c);
+      if (bytes == null || bytes.length != size || !current()) continue;
+      for (final relay in targets) {
+        if (relay.isEmpty) {
+          if (!await _addLocalCopy(s, b, c, bytes)) continue;
+        } else {
+          final capacity = await _askRoom(relay, room);
+          if (!current()) break;
+          if (capacity.status != ChunkStatus.ok || capacity.over > 0 || capacity.left < bytes.length) continue;
+          if (!await _putRef(relay, room, c, bytes)) continue;
+        }
+        void undo() {
+          if (relay.isEmpty) _used -= size;
+          _release(relay, relay.isEmpty ? s.id : room, c);
+        }
+        if (!current() || (relay.isNotEmpty && !_relaysOf(s).any((o) => o.relay == relay))) {
+          undo();
+          break;
+        }
+        underReplicated -= _short(c);
+        c.relays.add(relay);
+        underReplicated += _short(c);
+        if (!_saveNow(s)) {
+          underReplicated -= _short(c);
+          c.relays.remove(relay);
+          underReplicated += _short(c);
+          undo();
+        }
+        break;
+      }
+    }
   }
 
   /// Moves at least [over] bytes of [room]'s chunks off [relay] (see [rebalance]).
   Future<void> _moveOff(String room, String relay, int over) async {
-    final link = circles!;
     var moved = 0;
     for (final s in _spaces.values.where((s) => s.circle == room).toList()) {
       final targets = [for (final o in _relaysOf(s)) if (o.relay != relay) o.relay];
@@ -1404,31 +1620,35 @@ class Files {
             for (final t in targets.where((t) => !c.relays.contains(t))) {
               final r = _rooms['$t $room']?.room ?? await _askRoom(t, room);
               if (r.status != ChunkStatus.ok || r.over > 0 || r.left < n) continue;
-              if (await link.put(t, room, c.hash, bytes) == ChunkStatus.ok) {
+              if (await _putRef(t, room, c, bytes)) {
                 _rooms['$t $room'] = (room: ChunkRoom(ChunkStatus.ok, left: r.left - n, share: r.share), at: _now().millisecondsSinceEpoch);
                 to = t;
                 break;
               }
               _rooms.remove('$t $room');
             }
-            if (to == null && !c.relays.contains('') && _used + n <= config.total) {
-              try {
-                final f = _chunkFile(s.id, c.hash);
-                f.parent.createSync(recursive: true);
-                await f.writeAsBytes(bytes, flush: true);
-                _used += n;
-                to = '';
-              } catch (_) {}
-            }
+            if (to == null && bytes.length == n && await _addLocalCopy(s, b, c, bytes)) to = '';
           }
-          // Nowhere to go and no other copy: it stays where it is.
-          if (to == null && c.relays.length < 2) continue;
-          if (s.removed || s.blobs[b.id] != b) break;
+          // A manifest entry for a second host is not proof that its
+          // bytes survived. Never give up a holder without a readable copy.
+          if (to == null) {
+            final others = c.relays.where((r) => r != relay).toList();
+            if (others.isEmpty || await _fetchChunk(s, c, others) == null) continue;
+          }
           final at = c.relays.indexOf(relay);
+          if (s.removed || s.blobs[b.id] != b || at < 0) {
+            if (to != null) {
+              if (to.isEmpty) _used -= n;
+              _release(to, to.isEmpty ? s.id : room, c);
+            }
+            break;
+          }
+          underReplicated -= _short(c);
           to == null ? c.relays.removeAt(at) : c.relays[at] = to;
-          _track(link.del(relay, room, c.hash).then((_) {}));
+          underReplicated += _short(c);
+          s.afterPublish.add(() => _release(relay, room, c));
           moved += n;
-          _saveSoon(s);
+          if (!_saveNow(s)) return;
         }
         if (moved >= over) return;
       }
@@ -1442,6 +1662,7 @@ class Files {
     final res = r.response, chunks = b.chunks!;
     final first = start ~/ chunkBytes;
     var bytes = first < chunks.length ? await _fetchChunk(s, chunks[first]) : null;
+    Future<Uint8List?>? next;
     if (bytes == null) {
       res.contentLength = -1;
       res.headers
@@ -1453,11 +1674,14 @@ class Files {
     try {
       for (var i = first; i < chunks.length && i * chunkBytes <= end; i++) {
         if (i != first) {
-          bytes = await _fetchChunk(s, chunks[i]);
+          bytes = await next;
           if (bytes == null) throw const FileSystemException('a chunk could not be had');
         }
         final from = max(0, start - i * chunkBytes), to = min(bytes!.length, end + 1 - i * chunkBytes);
-        res.add(bytes.sublist(from, to));
+        if (i + 1 < chunks.length && (i + 1) * chunkBytes <= end) {
+          next = _fetchChunk(s, chunks[i + 1]).catchError((Object _) => null);
+        }
+        res.add(Uint8List.sublistView(bytes, from, to));
         await res.flush();
       }
       await res.close();
@@ -1485,7 +1709,7 @@ class Files {
   /// Sent by a newer app, it says the body's hash and length up front ([bodyShaHeader]) and signs over that hash, so
   /// the signature is checked before a byte is read: someone who knows only an uploader's public key (it is in the
   /// roster) can no longer hold the blob, spend the uploader's writes a minute, or have up to 8 MB written to the disk
-  /// before being found out (Matt, 2026-11-17: "Finish the missing pieces that went unfinished"). What comes is then
+  /// before being found out. What comes is then
   /// held to that hash. Sent by 0.9.2, without the header, the signature over the hash is checked at the end, as
   /// before, and a piece that does not check out is cut back off.
   Future<void> _writeBlob(HttpRequest r, _Space s, _Blob b) async {
@@ -1507,8 +1731,7 @@ class Files {
     } else {
       // A blob its uploader started as a newer app (`pre`) has every piece say its hash up front: one that doesn't is
       // someone choosing the 0.9.2 way to have the relay read and hold up to 8 MB before the signature is checked, and
-      // is refused unread, before it costs the uploader a write (Matt, 2026-11-17: "Finish the missing pieces that went
-      // unfinished"). A blob 0.9.2 started still takes pieces its way.
+      // is refused unread, before it costs the uploader a write. A blob 0.9.2 started still takes pieces its way.
       if (b.pre) return _refuseUnread(r, HttpStatus.forbidden, 'Say the piece\'s hash first.');
       // Who it is is known only once the body's hash is: the key is checked against the blob's writer first.
       List<int> key;
@@ -1630,6 +1853,13 @@ class Files {
     _spaces.remove(s.id);
     s.removed = true;
     s.saver?.cancel();
+    s.saver = null;
+    _unsaved.remove(s.id);
+    final kept = s.kept;
+    if (kept != null && (kept.waiting || kept.degraded)) {
+      // Invalidate any in-flight KeptWhole.soon write and cancel its retry timer before deleting the directory.
+      kept.now(const {});
+    }
     final circle = s.circle;
     if (circle != null && (_circleSpaces[circle]?..remove(s.id))?.isEmpty == true) _circleSpaces.remove(circle);
     _used -= s.used - _placedOf(s) + _keptChunksOf(s);
@@ -1638,7 +1868,18 @@ class Files {
     }
     try {
       _dirOf(s.id).deleteSync(recursive: true);
+      s.published();
     } catch (_) {}
+    if (kept != null && kept.waiting) {
+      _track(kept.settled().whenComplete(() {
+        // Opened again meanwhile: the folder is the new space's.
+        if (_spaces.containsKey(s.id)) return;
+        try {
+          final d = _dirOf(s.id);
+          if (d.existsSync()) d.deleteSync(recursive: true);
+        } catch (_) {}
+      }));
+    }
     _say('${s.id.substring(0, 6)} $why');
   }
 
@@ -1665,11 +1906,11 @@ class Files {
   }
 }
 
-/// What the files store may hold, from the environment where it is set (`GHOST_FILES_*`, tool/deploy-relay.mjs).
+/// What the files store may hold, from the environment where it is set (`GHOST_FILES_*`, tool/release/deploy-relay.mjs).
 class FilesConfig {
   const FilesConfig({
-    // 50 GB a file as the app shows sizes (decimal), with room for its sealing (16 bytes a 256 KiB chunk, about 3.1 MB)
-    // (Matt, 2026-11-17: "Bump the upload limit to 50GB"); a space holds two of them, the store about half the box's
+    // 50 GB a file as the app shows sizes (decimal), with room for its sealing (16 bytes a 256 KiB chunk, about 3.1
+    // MB); a space holds two of them, the store about half the box's
     // free disk (640 GB that day).
     this.maxFile = 50000000000 + (4 << 20),
     // A space holds 50 GB while this is an alpha, the Alpha testers' too; OnlyGhosts' spaces ([roomy]: its Files and its
@@ -1743,7 +1984,7 @@ class FilesConfig {
   Duration get partLife => Duration(hours: partHours);
 
   /// Every limit from its `GHOST_FILES_*` name where it is set to a whole number above nought, else as it was
-  /// (tool/deploy-relay.mjs's KNOWN lists the same names): Matt, 2026-11-17: "Finish the missing pieces that went
+  /// (tool/release/deploy-relay.mjs's KNOWN lists the same names): Matt, 2026-11-17: "Finish the missing pieces that went
   /// unfinished": the limits added after the first review had defaults only.
   factory FilesConfig.fromEnvironment(Map<String, String> env) {
     int read(String name, int fallback) {
@@ -1761,7 +2002,7 @@ class FilesConfig {
       spacesPerId: read('GHOST_FILES_SPACES_PER_ID', d.spacesPerId),
       idleDays: read('GHOST_FILES_IDLE_DAYS', d.idleDays),
       writesPerMinute: read('GHOST_FILES_WRITES_PER_MINUTE', d.writesPerMinute),
-      // A piece may not be bigger than Caddy lets through (tool/deploy-site.mjs's request_body, 10 MiB).
+      // A piece may not be bigger than Caddy lets through (tool/release/deploy-site.mjs's request_body, 10 MiB).
       maxBody: min(read('GHOST_FILES_MAX_BODY', d.maxBody), 10 << 20),
       maxOp: read('GHOST_FILES_MAX_OP', d.maxOp),
       maxOps: read('GHOST_FILES_MAX_OPS', d.maxOps),
@@ -1861,7 +2102,16 @@ class _Space {
   /// The entry being added to its log, which the next waits for ([Files._handle]).
   Future<void> appending = Future.value();
   final Map<String, _Blob> blobs = {};
+  int placedBytes = 0;
+  final afterPublish = <void Function()>[];
+  void published() {
+    for (final release in afterPublish) {
+      release();
+    }
+    afterPublish.clear();
+  }
   Timer? saver;
+  KeptWhole? kept;
 
   Map<String, Object?> toJson() => {
         'v': 1,

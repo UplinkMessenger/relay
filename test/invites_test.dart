@@ -10,8 +10,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// Invites waiting for someone not on the app yet (invites.dart; Matt, 2026-11-17: "a link that eventually follows
-/// through after they setup their account").
+/// Invites waiting for someone not on the app yet (invites.dart).
 
 const alice = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
 const bob = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';

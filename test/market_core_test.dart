@@ -1,3 +1,5 @@
+// The relay accepts a plugin for Vault, Drop or Share Location only in its exact form. It also holds
+// services/relay/lib/market_core.dart to the same text as packages/uplink_plugin_kit/lib/core_feature.dart: edit both.
 import 'dart:convert';
 import 'dart:io';
 import 'package:ghost_relay/market_pack.dart';
@@ -40,7 +42,7 @@ void main() {
   }
   final pack = declaration('vault');
   test('the author kit and relay agree on the native boundary', () {
-    expect(File('lib/market_core.dart').readAsStringSync(), File('../packages/uplink_plugin_kit/lib/core_feature.dart').readAsStringSync());
+    expect(File('lib/market_core.dart').readAsStringSync(), File('../../packages/uplink_plugin_kit/lib/core_feature.dart').readAsStringSync());
     final parsed = checkPackTop(pack);
     expect(parsed.issues, isEmpty);
     expect(parsed.top!.permissions, ['core.vault']);

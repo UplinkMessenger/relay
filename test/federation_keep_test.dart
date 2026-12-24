@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Relays kept linked all the time (`GHOST_FED_KEEP`; Matt, 2026-12-05: "all relays should talk to each other"), as
+/// Relays kept linked all the time (`GHOST_FED_KEEP`), as
 /// Uplink's official relays are: each dialled as the relay starts and again whenever its link is down, never let go
 /// for being idle, pinged, and said at /mesh (Federation.mesh) for the app's network web.
 void main() {

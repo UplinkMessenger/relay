@@ -1,5 +1,5 @@
-/// A circle relay's link to the official relays (docs/CIRCLE_RELAYS.md in the app, section 3, "The link"; Matt,
-/// 2026-12-06): a relay a member hosts for their circles dials the official relays and asks to stay, showing the grants
+/// A circle relay's link to the official relays (docs/CIRCLE_RELAYS.md in the app, section 3, "The link"): a relay a
+/// member hosts for their circles dials the official relays and asks to stay, showing the grants
 /// its circles' owners or admins signed. An official relay keeps the link while one of them is good and drops it when
 /// the last runs out or is withdrawn.
 ///

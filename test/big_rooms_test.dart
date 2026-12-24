@@ -9,8 +9,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// Rooms of hundreds (Matt, 2026-12-09: "Can we set the max connections in one room to a much higher number safely? Some
-/// servers can easily have 500+ users online at once"): an app that greets a newcomer alone ([Hub.toRoomOne]) says so
+/// Rooms of hundreds: an app that greets a newcomer alone ([Hub.toRoomOne]) says so
 /// signing in (`one`) and comes into a room of up to [Hub.roomMost]; one from before comes in only below [Hub.maxRoom].
 
 final _rnd = Random(9);

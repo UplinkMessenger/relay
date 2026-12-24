@@ -16,9 +16,7 @@ import 'stardust_v2.dart';
 import 'texts.dart';
 
 /// The handles people linked: where someone who has the app says "this Discord, Telegram, X, Bluesky, Mastodon or
-/// GitHub account is mine", and where someone else who asked to be told hears that they joined (Matt, 2026-11-14:
-/// "Add a 'me' section to settings and allow linking popular social like telegram, discord, x, etc to be notified
-/// when one of your friends or followers joins ghost messaging"; docs/me.md in the app).
+/// GitHub account is mine", and where someone else who asked to be told hears that they joined (docs/me.md in the app).
 ///
 /// It is the first thing on this server that is about who someone is, so it is opt-in at every step, and it keeps
 /// as little as it can:
@@ -30,8 +28,8 @@ import 'texts.dart';
 ///   code this server makes up, put in the account's public profile and read back from the network's own public
 ///   API. Those three have no secrets to set up, and their follow lists are public, so they can be imported.
 /// - **A phone number** is a link too ("phone"), proved by a code texted to it by a service that makes and checks
-///   the code itself (texts.dart; Matt, 2026-11-14: "send the text code to a number to verify so it can't be
-///   spoofed"). It is the one link whose hash can be worked back, there being only so many numbers: this server
+///   the code itself (texts.dart). It is the one link whose hash can be worked back, there being only so many
+/// numbers: this server
 ///   is to be thought of as knowing a linked number. So a number is told to nobody, listed or not ([_quiet]).
 /// - **What is kept** (`handles.json`): for each install, per network, the SHA-256 of the handle and of the account's
 ///   number there, and the day. For verified phones only, a sign-in SMS destination sealed under the separate phone key. A watch
@@ -100,8 +98,7 @@ class Handles {
   final Map<String, Set<String>> _watch = {};
   final Map<String, List<String>> _pending = {};
 
-  /// Usernames (Matt, 2026-11-14: "create a profile and username under "me" to register a username and add friends
-  /// on the platform"): the SHA-256 of a username ([nameKey]) -> {id: the install, key: its public key in base64,
+  /// Usernames: the SHA-256 of a username ([nameKey]) -> {id: the install, key: its public key in base64,
   /// at: the day}. Looking one up hashes what was typed. An install has one. The username itself is kept apart, in
   /// [_shown], for the admin page alone (since 2026-11-19).
   final Map<String, Map<String, String>> _names = {};
@@ -109,15 +106,14 @@ class Handles {
   final Map<String, String> _nameOf = {};
 
   /// What each install keeps here for itself, sealed with a key only it has: Uplink's own lists of what was archived
-  /// or deleted where the network itself could not do it (Matt, 2026-11-15: "add them to a ignore or archive list on
-  /// my ghost account specifically"). This server can't read it; one blob per install, [maxKept] at most.
+  /// or deleted where the network itself could not do it. This server can't read it; one blob per install, [maxKept]
+  /// at most.
   final Map<String, String> _kept = {};
   static const maxKept = 256 * 1024;
 
-  /// The third-party sign-in cookies ("cURL entries") a Chrome extension captures and the app's devices sign in with
-  /// (Matt, 2026-11-21: "make a chrome plugin ... getting all the curl keys ... sync the cURL entries across all
-  /// devices so we don't need to login to things like instagram on every device"). Sealed with a key only the
-  /// account's devices have (derived from the backup's kept_key); this server can't read it. One blob per identity,
+  /// The third-party sign-in cookies ("cURL entries") a Chrome extension captures and the app's devices sign in with.
+  /// Sealed with a key only the account's devices have (derived from the backup's kept_key); this server can't read
+  /// it. One blob per identity,
   /// so all of an account's devices share the one slot, [maxCurl] at most.
   final Map<String, String> _curl = {};
   static const maxCurl = 128 * 1024;
@@ -143,18 +139,15 @@ class Handles {
   /// What a sign-in that finished while its install was away has to tell it: install -> [{p, handle, k}].
   final Map<String, List<Map<String, String>>> _done = {};
 
-  // --- souls, special badges and the admin page (Matt, 2026-11-19: "Build a new points system into the app called
-  // souls ... give them out as rewards to people who submit bugs ... a simple admin page for me to login to ... allow
-  // me to see all users who signed up on the relay and issue special badges and souls") ----------------------------
+  // --- souls, special badges and the admin page
 
   /// Each username as it was claimed, by its hash: the admin's list of who signed up names them. Before 2026-11-19
   /// only the hash was kept; an install says its own username as it says hello, and it is taken where it hashes to the
   /// one that install holds.
   final Map<String, String> _shown = {};
 
-  /// The usernames each install held before its present one, newest last, at most [wasKept] (Matt, 2026-11-20: "add the
-  /// ability to tie users names to their accounts when they sign back in later or reconnect to the app so that we can give
-  /// out bug bounties properly"): a ticket filed under a name since given up still finds its person.
+  /// The usernames each install held before its present one, newest last, at most [wasKept]: a ticket filed under a
+  /// name since given up still finds its person.
   final Map<String, List<String>> _was = {};
   static const wasKept = 10;
 
@@ -406,8 +399,7 @@ class Handles {
   final Map<String, int> _souls = {};
   final Map<String, List<String>> _special = {};
 
-  /// The one badge each person shows beside their name, of those they have (Matt, 2026-11-20: "allow the user to choose
-  /// one badge to showcase next to their names don't show them all"); their highest where they chose none.
+  /// The one badge each person shows beside their name, of those they have; their highest where they chose none.
   final Map<String, String> _showcase = {};
 
   /// The badge [id] shows beside their name: the one they chose while they have it, else their first; null for none.
@@ -420,9 +412,7 @@ class Handles {
   }
 
   /// Souls and badges given that the person's app has not yet said it showed them, by install, oldest first, at most
-  /// [unseenKept] each: {g (an id), at, souls or badge, why} (Matt, 2026-11-21: "notify a user when they have recieved
-  /// souls wiht a description for why like "bug bounty" etc it should notify them next time they connect to the app
-  /// (or immediatly if they're connected in real time)"). Said with the gift where they are connected, and again at
+  /// [unseenKept] each: {g (an id), at, souls or badge, why}. Said with the gift where they are connected, and again at
   /// every hello until the app says `souls-seen`.
   final Map<String, List<Map<String, Object?>>> _unseen = {};
   static const unseenKept = 50;
@@ -451,8 +441,8 @@ class Handles {
   /// The most souls one grant gives or takes.
   static const soulsAtOnce = 100000;
 
-  /// The cosmetic packs given to one person at a time from the admin page, by install (Matt, 2026-11-30: "make it so
-  /// gifts can be given async without updating too"): on top of [HandlesConfig.giftPacks], which everyone has.
+  /// The cosmetic packs given to one person at a time from the admin page, by install: on top of
+  /// [HandlesConfig.giftPacks], which everyone has.
   final Map<String, List<String>> _packs = {};
 
   /// The cosmetic packs [id] is given: everyone's, then their own. The app keeps a pack once told it.
@@ -460,9 +450,8 @@ class Handles {
 
   static final _packShape = RegExp(r'^[a-z0-9-]{1,32}$');
 
-  // --- the shop (Matt, 2026-11-30: "a shop area in the app that can be accessed from the profile page ... name effects
-  // ... for sale via stardust names should be about 500 stardust"): Stardust spent here, on pieces of the app's cosmetics,
-  // each bought once and kept. The price is this server's, never the app's word. ------------------------------------
+  // --- the shop: Stardust spent here, on pieces of the app's cosmetics,
+  // each bought once and kept. The price is this server's, never the app's word.
 
   /// What each install has bought, by item: '<kind>:<id>' as the app's catalog names a piece (`ne:` a name effect).
   final Map<String, List<String>> _owned = {};
@@ -473,11 +462,9 @@ class Handles {
   static const shopPrices = {'ne': 500, 'd': 500, 'pe': 500};
   static final _itemShape = RegExp(r'^([a-z]{1,3}):[a-z0-9][a-z0-9-]{0,39}$');
 
-  /// The pieces priced apart from their kind, and the only nameplates sold (Matt, 2026-12-02: "we should only have the
-  /// bracket squiggle and this new nameplate not 60 of them"; the sixty sold in 0.13.0 stay with whoever bought them):
-  /// Brackets and Squiggle, 500 each, and the Galaxy nameplate ("add them into the app for 5,000 stardust ... have the
-  /// badge cost additional stardust to level up"), 5,000, then each of its levels after the first, '<item>-<level>', at
-  /// its own price (1,000, 2,000, 3,000 and 5,000). The Lotus decoration (2026-12-03: "deploy with the same pricing as
+  /// The pieces priced apart from their kind, and the only nameplates sold, 5,000, then each of its levels after the
+  /// first, '<item>-<level>', at its own price (1,000, 2,000, 3,000 and 5,000). The Lotus decoration (2026-12-03:
+  /// "deploy with the same pricing as
   /// the nametag") and the Star Spine profile frame are priced and levelled the same; the Orbit frame and the Orbit
   /// plate (2026-12-03: "half the price of the current galaxy / wing frames") at half that, 2,500 and then 500, 1,000,
   /// 1,500 and 2,500. A level is sold only to someone who holds the one before it ([_before]).
@@ -578,7 +565,7 @@ class Handles {
   /// How many souls [id] has, and the special badges it was given.
   int soulsOf(String id) => _souls[id] ?? 0;
 
-  /// The souls every new person starts with (Matt, 2026-11-30: "give new users 1k souls"; the alpha invitation
+  /// The souls every new person starts with (the alpha invitation
   /// promises 1,000 free souls): given once, as their first username is claimed here, and told to them as a gift
   /// with [welcomeWhy], as the admin page's are. bin/relay.dart gives [welcomeSouls]; [welcome] 0 gives none.
   static const welcomeSouls = 1000;
@@ -598,7 +585,7 @@ class Handles {
     if (_welcomed.contains(id) || (account != null && _welcomed.contains('account:$account'))) return false;
     _welcomed.add(id);
     if (account != null) _welcomed.add('account:$account');
-    // Locked until the account and its number are a month old: shown, and theirs then (Matt, 2026-12-08).
+    // Locked until the account and its number are a month old: shown, and theirs then.
     final l = locks;
     if (l != null) {
       save();
@@ -732,10 +719,10 @@ class Handles {
   static String _short(String why) => why.length > 200 ? why.substring(0, 200) : why;
   List<String> specialOf(String id) => List.unmodifiable(_special[id] ?? const <String>[]);
 
-  // --- souls sent from one person to another (GMFB-39, "Payments between friends"; Matt, 2026-11-23: "Tip souls in a
-  // chat"). Souls only move here: what leaves one count arrives in the other in the same step, with a receipt, and all
+  // --- souls sent from one person to another (GMFB-39, "Payments between friends"). Souls only move here: what
+  // leaves one count arrives in the other in the same step, with a receipt, and all
   // three are written to handles.json in one file (save, a file beside renamed over), so a stop between them can't
-  // make or lose a soul. The route that asks is souls_send.dart, signed by the sender's own key. ------------------------
+  // make or lose a soul. The route that asks is souls_send.dart, signed by the sender's own key.
 
   /// A receipt for each sending, oldest first: {id (the sender's own name for it, 32 hex), at (ms), from, to, souls}.
   /// One is kept for a day at least, since the day's limits are counted from them, and the newest [sentKept] after that.
@@ -1270,8 +1257,7 @@ class Handles {
   }
 
   /// Whether [name] may be claimed: no slur, hate or the like in it, as the automod reads names (lib/automod/, the same
-  /// file as the app's lib/automod/ and the SDK's dart/lib/src/automod.dart; Matt, 2026-12-11: "prevent hate speech,
-  /// racism, bad usernames").
+  /// file as the app's lib/automod/ and the SDK's dart/lib/src/automod.dart).
   static bool fitName(String name) => automodCheckName(tidyName(name)).ok;
 
   /// Usernames nobody may claim: ones that would read as the service or its staff, and a few words with a meaning of
@@ -1837,7 +1823,7 @@ class Handles {
           tell({'dir': 'whois', 'name': tidyName(name), 'id': holder, 'key': found['key'], 'move': ?came?.claims.single.json, if (namesChain?.knownOn(nameKey(name)) ?? false) 'chain': true});
         case 'badges':
           // Which of these verified a phone number by a texted code: the verified-number badge beside people in spaces
-          // and circles (Matt, 2026-11-19: "add the verfied by number badge as a default feature"). Only yes or no, never
+          // and circles. Only yes or no, never
           // the number; by id, and by username for the id that holds it. Up to [badgesAtOnce] of each, so many an hour.
           final now = _now();
           final asked = _badgeAsks[id] ??= [];
@@ -2428,8 +2414,7 @@ class Handles {
   /// the same when a handle is renamed and is what makes one account one install's: linked again from another
   /// install, the first one's link goes.
   /// [about]: what the network said of the account as it signed in (its name, its picture's address), handed to the
-  /// install there and then so it can fill in a profile (Matt, 2026-11-19: "sign up with discord ... loads your picture
-  /// and username"), and never kept: one told later, by [_done], is told without it.
+  /// install there and then so it can fill in a profile, and never kept: one told later, by [_done], is told without it.
   void _link(String id, String network, String handle, String account, {Map<String, String> about = const {}}) {
     final k = keyOf(network, handle);
     final a = hexOf(sha256(utf8.encode('ghost-account v1|$network|$account')));
@@ -2800,14 +2785,12 @@ class HandlesConfig {
         giftPacks: [for (final p in (env['GHOST_GIFT_PACKS'] ?? 'alpha').split(',')) if (RegExp(r'^[a-z0-9-]{1,32}$').hasMatch(p.trim())) p.trim()],
       );
 
-  /// The cosmetic packs given to everyone who connects (the app's CosmeticPack ids), said with their souls and badges
-  /// (Matt, 2026-11-30: "Distribute the alpha gift to every user we have so far and all new users until we turn it
-  /// off"). The app keeps a pack once it has heard it, so emptying this (GHOST_GIFT_PACKS= in the relay's environment)
-  /// stops giving it to anyone new and takes it from nobody.
+  /// The cosmetic packs given to everyone who connects (the app's CosmeticPack ids), said with their souls and
+  /// badges. The app keeps a pack once it has heard it, so emptying this (GHOST_GIFT_PACKS= in the relay's
+  /// environment) stops giving it to anyone new and takes it from nobody.
   final List<String> giftPacks;
 
-  /// The admin page's sign-in (Matt, 2026-11-19: "a simple admin page for me to login to ... with a pre generated
-  /// username and password"): the username, and the password as `salt:hash` (Handles.adminHashOf). Either empty and
+  /// The admin page's sign-in: the username, and the password as `salt:hash` (Handles.adminHashOf). Either empty and
   /// nobody can sign in. Only an install holding one of [adminNames] may try ("only my matt account").
   final String adminUser;
   final String adminHash;

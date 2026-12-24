@@ -9,7 +9,7 @@ import 'package:ghost_relay/p256.dart';
 import 'package:ghost_relay/relay.dart';
 import 'package:test/test.dart';
 
-/// Read-only rooms (Matt, 2026-11-20: "read only channels for system messages and admin / moderation announcements"):
+/// Read-only rooms:
 /// a circle's read-only space is a room bound to the circle owner's key, where the hub lets only the owner and the
 /// admins the owner signed post; a changed app can't put words in front of the other members.
 

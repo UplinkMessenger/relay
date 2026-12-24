@@ -4,7 +4,7 @@ import 'keccak.dart';
 
 /// EIP-712's typed-data hashing, with this folder's own Keccak-256 (keccak.dart): what an Ethereum contract checks a
 /// signature over when it asks for more than a message, as the Stardust bridge does for its vouchers
-/// (stardust_bridge.dart, and contracts/stardust/src/StardustBridge.sol in the app). Only the pieces those need: words
+/// (stardust_bridge.dart, and UplinkMessenger/contracts src/StardustBridge.sol). Only the pieces those need: words
 /// of 32 bytes, a type's hash, a domain, and the digest `keccak256(0x19 0x01 ‖ domain ‖ struct)`. Held to the EIP's own
 /// "Mail" example in test/eip712_test.dart.
 class Eip712 {

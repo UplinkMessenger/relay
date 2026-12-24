@@ -4,7 +4,7 @@ import 'files_roster.dart' show FilesRoster;
 import 'p256.dart';
 
 /// A circle's grant to a circle relay, as a relay checks it (the app's docs/CIRCLE_RELAYS.md, section 3 and "Contracts
-/// between the stages"; Matt, 2026-12-06). The app's lib/circles/circle_relays.dart makes and checks the same words.
+/// between the stages"). The app's lib/circles/circle_relays.dart makes and checks the same words.
 ///
 /// A grant is the owner's, or an admin's, word that a circle relay serves their circle:
 ///

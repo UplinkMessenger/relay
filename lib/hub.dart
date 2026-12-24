@@ -23,9 +23,8 @@ import 'sha256.dart';
 import 'traffic.dart';
 import 'ws_door.dart';
 
-/// The hub: where two people's apps find each other through this server (Matt, 2026-11-14: "implement a full relay
-/// system for the app that's replacable and swappable so that for right now we can use our servers to negotiate
-/// calls through the app, video chats"). It is one of the app's routes (lib/net/hub_carrier.dart in the app), made
+/// The hub: where two people's apps find each other through this server. It is one of the app's routes
+/// (lib/net/hub_carrier.dart in the app), made
 /// to be taken out and a peer-to-peer one put in its place: it holds no account, no name and no number.
 ///
 /// - **Who someone is.** A key pair made on their phone. Their name here is the first 16 bytes of the SHA-256 of
@@ -39,8 +38,7 @@ import 'ws_door.dart';
 ///   a restart loses at most its last moments (held_store.dart).
 ///   No more than [maxConnections] are connected at once.
 /// - **Who is here.** A connection may ask to be told when some names come and go (`watch`), and whether each is using
-///   the app or has put it away, and when they were last there (Matt, 2026-11-17: "Do the server change in order to get
-///   presense sensing working ... for users who have signed up for a username and are part of our own system"). An app
+///   the app or has put it away, and when they were last there. An app
 ///   says `{"away": true}` as it goes to the background and `{"away": false}` as it comes back; watchers are told
 ///   `{"away": id, "is": bool, "at": ms}`, a going is `{"went": id, "at": ms}` (when they were last using it), and
 ///   the answer to `watch` carries `away` (those here but away) and `seen` (when each not here was last there). Kept
@@ -55,8 +53,7 @@ import 'ws_door.dart';
 ///   key only they hold; the first to name a room sets its token. Whoever holds the token may join and leave at any
 ///   time, is told who is in it, and what one member sends to the room goes to the others. A room nobody is in is
 ///   forgotten.
-/// - **Read-only rooms** (Matt, 2026-11-20: "read only channels for system messages and admin / moderation
-///   announcements"): a circle's read-only space has a room whose name is made from the circle owner's public key
+/// - **Read-only rooms**: a circle's read-only space has a room whose name is made from the circle owner's public key
 ///   ([anchoredName]), joined with that key and what makes the name (`ro` in the join), so the hub can check the room
 ///   is that owner's and nobody else's. In it only the owner and the admins the owner signed may post: the admin list
 ///   is the circle's own (its generation signed by the owner, as the app checks it: lib/circles/circle.dart), handed
@@ -166,11 +163,16 @@ class Hub {
     for (final e in [...?_here[old]]) {
       e.ws.close(closedMoved, 'moved');
     }
-    for (final key in _guests.keys.toList()) {
-      final g = _guests[key];
-      if (g != null && g.id == old) {
-        _guests.remove(key);
-        _guestLeft(g);
+    for (final link in _guestsPerLink.keys.toList()) {
+      final byLink = _guestsPerLink[link];
+      if (byLink == null) continue;
+      for (final u in byLink.keys.toList()) {
+        final g = byLink[u];
+        if (g != null && g.id == old) {
+          byLink.remove(u);
+          if (byLink.isEmpty) _guestsPerLink.remove(link);
+          _guestLeft(g);
+        }
       }
     }
     _totals.remove(old);
@@ -213,7 +215,7 @@ class Hub {
 
   // --- rooms kept on one relay (federation.dart, FedConfig.roomHome) --------------------------------------------------
   //
-  // Matt, 2026-12-06: someone on another of Uplink's relays saw every member of a circle offline, and what was said in
+  // Someone on another of Uplink's relays saw every member of a circle offline, and what was said in
   // it didn't reach them: a room is on one relay, and each relay held its own. A relay with a rooms' relay passes what
   // its people say of rooms there over the link it keeps with it, and hands them what comes back; the rooms' relay holds
   // each such connection as one of its own ([_GuestSocket]), for the relays it keeps linked and no other.
@@ -222,11 +224,19 @@ class Hub {
   final Map<int, _End> _awayEnds = {};
   int _awayMade = 0;
 
-  /// On the rooms' relay: connections on other relays, by `link/number`.
-  final Map<String, _End> _guests = {};
+  /// On the rooms' relay: connections on other relays, grouped by link number -> connection number.
+  final Map<int, Map<int, _End>> _guestsPerLink = {};
 
   /// How many connections on other relays are held here under [id], for a test.
-  int guestsOf(String id) => _guests.values.where((e) => e.id == id).length;
+  int guestsOf(String id) {
+    var n = 0;
+    for (final byLink in _guestsPerLink.values) {
+      for (final e in byLink.values) {
+        if (e.id == id) n++;
+      }
+    }
+    return n;
+  }
 
   /// The most connections one linked relay has held here at once.
   static const guestsALink = 20000;
@@ -338,12 +348,12 @@ class Hub {
     // An identity that moved is never anyone here, whichever relay holds its connection: nothing it says of rooms is
     // taken, so a near relay that hasn't heard of the move yet can't keep it in a circle's rooms through its link.
     if (!_hex(id, 32) || moves.retired(id)) return;
-    final key = '$link/$u';
-    var e = _guests[key];
+    final byLink = _guestsPerLink[link];
+    var e = byLink?[u];
     if (e == null) {
-      if (_guests.keys.where((k) => k.startsWith('$link/')).length >= guestsALink) return;
+      if ((byLink?.length ?? 0) >= guestsALink) return;
       final socket = _GuestSocket(federation!, link, u, () => _guestGone(link, u));
-      e = _guests[key] = _End(id, socket, (what) => _tell(socket, what), device: device, place: place.isEmpty ? 'relay:$link|' : place);
+      e = (_guestsPerLink[link] ??= {})[u] = _End(id, socket, (what) => _tell(socket, what), device: device, place: place.isEmpty ? 'relay:$link|' : place);
     }
     if (e.id != id) return;
     if (data is String) {
@@ -365,14 +375,18 @@ class Hub {
 
   /// On the rooms' relay: that connection closed.
   void _guestGone(int link, int u) {
-    final e = _guests.remove('$link/$u');
+    final byLink = _guestsPerLink[link];
+    final e = byLink?.remove(u);
+    if (byLink != null && byLink.isEmpty) _guestsPerLink.remove(link);
     if (e != null) _guestLeft(e);
   }
 
   /// On the rooms' relay: the link with that relay closed, and every connection on it is let go.
   void _guestsGone(int link) {
-    for (final key in _guests.keys.where((k) => k.startsWith('$link/')).toList()) {
-      _guestLeft(_guests.remove(key)!);
+    final gone = _guestsPerLink.remove(link);
+    if (gone == null) return;
+    for (final e in gone.values.toList()) {
+      _guestLeft(e);
     }
   }
 
@@ -392,8 +406,7 @@ class Hub {
     if (list.any((d) => identical(d, e))) return;
     // Told to the handles as one of this relay's own is, with the key it proved where it is when that key is the one
     // its name is made from: its usernames, souls, badges, linked accounts and what it keeps are this relay's to
-    // answer, and what happens for it while connected is told to it over the link (Matt, 2026-12-06: "work to get it
-    // to 100%").
+    // answer, and what happens for it while connected is told to it over the link.
     List<int>? proved;
     if (key is String) {
       try {
@@ -1136,8 +1149,8 @@ class Hub {
   final int maxConnections;
   int _held = 0;
 
-  /// **What is kept is on disk, and memory keeps a few words about each** (audit of 2026-12-11, M13; Matt: "Keep
-  /// packets on disk"). With the store on ([keepHeld]) a packet held or kept by a room is written to it and let go of
+  /// **What is kept is on disk, and memory keeps a few words about each** (audit of 2026-12-11, M13). With the store
+  /// on ([keepHeld]) a packet held or kept by a room is written to it and let go of
   /// here: what stays is when it came, how long it is, its number in the store and who put it there ([_Held], about 150
   /// bytes with the store's own note of where it lies), and the packet is read back as it is handed over. [heldBytes]
   /// and [roomKeepBytes] were counts of memory the service never had (a gigabyte and two, under a 300 MB cap); they are
@@ -1207,17 +1220,15 @@ class Hub {
   /// blob of 256 KB, and this has room to spare. One longer ends the connection before a byte of it is held, and so
   /// does a first message (the hello) of more than 16 KB (ws_door.dart).
   static const maxMessage = 1 << 20;
-  /// A month of what is held for someone away, up to 2,000 packets or 8 MB of them (Matt, 2026-12-04: "allow the relay
-  /// to keep a backlog of messages for up to 30 days and a reasonable file size limit so all messages can be kept in
-  /// sync more cleanly"); a week and 200 packets or 1 MB until then, which a busy account's own copies filled.
+  /// A month of what is held for someone away, up to 2,000 packets or 8 MB of them; a week and 200 packets or 1 MB
+  /// until then, which a busy account's own copies filled.
   static const mailboxFrames = 2000;
   static const mailboxBytes = 8 << 20;
   static const holdFor = Duration(days: 30);
   /// The most in one room for an app that greets each newcomer to the whole room (every app before `one`): each joining
   /// has everyone there say who they are to everyone, the room's size squared in packets, so such an app comes into a
   /// room only while it has fewer than this. One that greets the newcomer alone ([toRoomOne]) comes in up to [roomMost]
-  /// (Matt, 2026-12-09: "Can we set the max connections in one room to a much higher number safely? Some servers can
-  /// easily have 500+ users online at once"; the Break Uplink storm found 64 the most anyone saw online in a circle).
+  /// (the Break Uplink storm found 64 the most anyone saw online in a circle).
   static const maxRoom = 64;
   static const maxRooms = 50000;
   static const maxWatched = 500;
@@ -1230,14 +1241,14 @@ class Hub {
   static const toPeer = 1;
   static const toRoom = 2;
 
-  /// A packet to a room that is kept as well, for whoever joins it later (Matt, 2026-11-18: "I can't see their messages
-  /// in spaces within a circle"): the hub kept nothing of a room, so what was written while a phone was closed came to
+  /// A packet to a room that is kept as well, for whoever joins it later: the hub kept nothing of a room, so what was
+  /// written while a phone was closed came to
   /// it only if a member who had it was in the room when it came back. The app marks a space's words, deletions,
   /// roster and description so ([toRoomKept]); each joining device is handed what is kept, sealed as it came, which
   /// the hub cannot read. Handed on as [toRoom], so nothing on the app's side reads another kind.
   static const toRoomKept = 3;
 
-  /// A reaction to a message in a room (Matt, 2026-11-20: "add reactions after done to spaces and circles"): kept as
+  /// A reaction to a message in a room: kept as
   /// [toRoomKept] is, handed to everyone in the room, and passed on with this first byte so the apps take nothing but a
   /// reaction from it. At most [maxReaction] bytes. The one thing someone who may not post in a read-only room may send
   /// to everyone there: a reaction is no post, and a packet that small carries no message the apps would show.
@@ -1303,7 +1314,9 @@ class Hub {
   bool keepGranted(String grant, String key, String token, Uint8List frame, DateTime at) {
     final grants = _grantsNow;
     if (!grants.contains(grant) || !_hex(grant,64) || _store == null || persistenceDegraded) return false;
-    if (copiedBytes(grant) + frame.length > roomKeepBytes ~/ grants.length) return false;
+    final confirmed = federation?.acceptedGrantRooms;
+    final count = grants.where((g) => _hex(g, 64) && (confirmed == null || confirmed.contains(g) || g == grant)).length;
+    if (copiedBytes(grant) + frame.length > roomKeepBytes ~/ count) return false;
     final room = key.startsWith('ro:') ? key.substring(3) : key;
     if (frame.length < 34 || hexOf(frame.sublist(1,17)) != room) return false;
     return keepCopy(key, token, frame, at, grant: grant);
@@ -1542,7 +1555,6 @@ class Hub {
   void _loadHeld() {
     final store = _store;
     if (store == null) return;
-    store.load(frames: false, items: false);
     final cutoff = _now().subtract(holdFor).millisecondsSinceEpoch, keptCutoff = _now().subtract(roomKeepFor).millisecondsSinceEpoch;
     // Each mailbox's and each room's, as the files have them; then in the order they were kept.
     final mail = <String, List<_Held>>{};
@@ -1550,8 +1562,8 @@ class Hub {
     // The few a room kept under another token's hash than the first read of it (a token changed, and the relay
     // killed before the old ones were off the disk).
     final under = Map<_Held, String>.identity();
-    final replicas = <int,String>{};
-    store.each((s) {
+    final replicas = <int, String>{};
+    store.load(frames: false, items: false, onItem: (s) {
       final h = s.isMail ? _Mail.stored(s.seq, s.at.millisecondsSinceEpoch, s.length, s.first, byDevice: s.byDevice, from: s.from) : _Held.stored(s.seq, s.at.millisecondsSinceEpoch, s.length, s.first);
       if (s.isMail) {
         s.at.millisecondsSinceEpoch > cutoff ? (mail[s.to!] ??= []).add(h) : _unstore(h);
@@ -1813,6 +1825,7 @@ class Hub {
     handles?.save();
     moves.flush();
     pushes?.flush(closing: true);
+    await pushes?.settled();
     invites?.save();
     words?.save();
     accounts?.save();
@@ -2238,7 +2251,7 @@ class Hub {
         waiting.cancel();
         _nonces.remove(number);
         if (passRight) _passWasRight(id as String);
-        // A look, not a coming (Matt, 2026-11-16: "Yes, wake-ups"): a closed app's check, every so often, of whether
+        // A look, not a coming: a closed app's check, every so often, of whether
         // anything is held for it. Told how many, and nothing is handed over or taken, nor the app's own connection
         // replaced: the app gets them when it opens.
         if (hello?['peek'] == true) {
@@ -2469,6 +2482,13 @@ class Hub {
     }
   }
 
+  static int _uint32At(List<int> data, int offset) => data is Uint8List
+      ? ByteData.sublistView(data, offset, offset + 4).getUint32(0)
+      : ((data[offset] & 0xff) << 24) | ((data[offset + 1] & 0xff) << 16) | ((data[offset + 2] & 0xff) << 8) | (data[offset + 3] & 0xff);
+
+  static List<int> _slice(List<int> data, int start, int end) =>
+      data is Uint8List ? Uint8List.sublistView(data, start, end) : data.sublist(start, end);
+
   /// A binary message from [from], routed by its first byte ([toPeer], [toRoom], [toRoomKept], [toRoomReaction]). What
   /// is passed on has the sender's name (16 bytes) put in by the hub, so nobody can send under another's. A packet to
   /// one person is answered `{ack: seq, here: bool}` or `{nak: seq, err: 'full'}`; only confirmed room packets request a retention receipt.
@@ -2486,8 +2506,8 @@ class Hub {
     if ((data[0] == toPeer || data[0] == toPeerQuiet) && data.length > 21) {
       // [1 or 8][a number the sender made, 4 bytes][to, 16 bytes][the packet]
       final quiet = data[0] == toPeerQuiet;
-      final seq = ByteData.sublistView(Uint8List.fromList(data.sublist(1, 5))).getUint32(0);
-      final to = hexOf(data.sublist(5, 21));
+      final seq = _uint32At(data, 1);
+      final to = hexOf(_slice(data, 5, 21));
       // To an identity that moved: not kept, and the sender told (`nak` with `moved`, and the move once a connection).
       if (moves.retired(to)) {
         _tell(from.ws, {'nak': seq, 'err': 'moved'});
@@ -2495,7 +2515,12 @@ class Hub {
         return;
       }
       onPeer?.call(from.id, to);
-      final frame = Uint8List.fromList([toPeer, ..._unhex(from.id), ...data.sublist(21)]);
+      final idBytes = from.idBytes;
+      final payloadLen = data.length - 21;
+      final frame = Uint8List(1 + idBytes.length + payloadLen)
+        ..[0] = toPeer
+        ..setRange(1, 1 + idBytes.length, idBytes)
+        ..setRange(1 + idBytes.length, 1 + idBytes.length + payloadLen, data, 21);
       // To every device of theirs that is here (but the one sending it, where they write to themselves).
       final there = [for (final t in _here[to] ?? const <_End>[]) if (!identical(t, from) && t.ws.isOpen) t];
       if (there.isNotEmpty) {
@@ -2529,14 +2554,21 @@ class Hub {
     } else if (data[0] == toRoomReaction && data.length > 17) {
       // [4][the room, 16 bytes][a sealed reaction]: kept, and to everyone else in it, whoever may post there.
       if (data.length - 17 > maxReaction) return;
-      final name = hexOf(data.sublist(1, 17));
+      final name = hexOf(_slice(data, 1, 17));
       final key = _keyIn(from, name);
       final room = _rooms[key];
       if (room == null || !(room.members[from.id]?.contains(from) ?? false)) return;
-      final frame = Uint8List.fromList([toRoomReaction, ...data.sublist(1, 17), ..._unhex(from.id), ...data.sublist(17)]);
+      final idBytes = from.idBytes;
+      final frame = Uint8List(1 + 16 + idBytes.length + data.length - 17)
+        ..[0] = toRoomReaction
+        ..setRange(1, 17, data, 1)
+        ..setRange(17, 17 + idBytes.length, idBytes)
+        ..setRange(17 + idBytes.length, 17 + idBytes.length + data.length - 17, data, 17);
       _keep(key, room.hash, frame, place: _placeNo(from.place));
       var sent = 0;
-      for (final m in room.members.values.expand((d) => d).toList()) {
+      final targets = room.allDevices;
+      for (var i = 0; i < targets.length; i++) {
+        final m = targets[i];
         if (!identical(m, from) && m.ws.isOpen) {
           m.ws.add(frame);
           sent++;
@@ -2545,14 +2577,19 @@ class Hub {
       traffic?.room(name, down: data.length, up: frame.length * sent);
     } else if (data[0] == toRoomOne && data.length > 33) {
       // [9][the room, 16 bytes][to, 16 bytes][the packet]: to the devices of one in it, as [2][the room][from][packet].
-      final name = hexOf(data.sublist(1, 17));
+      final name = hexOf(_slice(data, 1, 17));
       final key = _keyIn(from, name);
       final room = _rooms[key];
       if (room == null || !(room.members[from.id]?.contains(from) ?? false)) return;
-      final to = hexOf(data.sublist(17, 33));
+      final to = hexOf(_slice(data, 17, 33));
       // A read-only room: one who may not post reaches only those who may, as in the room itself.
       if (room.owner != null && !room.writers.contains(from.id) && !room.writers.contains(to)) return;
-      final frame = Uint8List.fromList([toRoom, ...data.sublist(1, 17), ..._unhex(from.id), ...data.sublist(33)]);
+      final idBytes = from.idBytes;
+      final frame = Uint8List(1 + 16 + idBytes.length + data.length - 33)
+        ..[0] = toRoom
+        ..setRange(1, 17, data, 1)
+        ..setRange(17, 17 + idBytes.length, idBytes)
+        ..setRange(17 + idBytes.length, 17 + idBytes.length + data.length - 33, data, 33);
       var sent = 0;
       for (final m in [...?room.members[to]]) {
         if (!identical(m, from) && m.ws.isOpen) {
@@ -2562,13 +2599,19 @@ class Hub {
       }
       traffic?.room(name, down: data.length, up: frame.length * sent);
     } else if (((data[0] == toRoom || data[0] == toRoomKept) && data.length > 17) || (data[0] == toRoomConfirmed && data.length > 21)) {
-      final receipt = data[0] == toRoomConfirmed ? ByteData.sublistView(Uint8List.fromList(data.sublist(17, 21))).getUint32(0) : null;
+      final receipt = data[0] == toRoomConfirmed ? _uint32At(data, 17) : null;
       // [2][the room, 16 bytes][the packet]: to everyone else in it.
-      final name = hexOf(data.sublist(1, 17));
+      final name = hexOf(_slice(data, 1, 17));
       final key = _keyIn(from, name);
       final room = _rooms[key];
       if (room == null || !(room.members[from.id]?.contains(from) ?? false)) return;
-      final frame = Uint8List.fromList([toRoom, ...data.sublist(1, 17), ..._unhex(from.id), ...data.sublist(receipt == null ? 17 : 21)]);
+      final idBytes = from.idBytes;
+      final bodyStart = receipt == null ? 17 : 21;
+      final frame = Uint8List(1 + 16 + idBytes.length + data.length - bodyStart)
+        ..[0] = toRoom
+        ..setRange(1, 17, data, 1)
+        ..setRange(17, 17 + idBytes.length, idBytes)
+        ..setRange(17 + idBytes.length, 17 + idBytes.length + data.length - bodyStart, data, bodyStart);
       // A read-only room: someone who may not post keeps nothing in it, and what else they say (who they are, asking
       // for what was missed) reaches only those who may.
       final reader = room.owner != null && !room.writers.contains(from.id);
@@ -2601,14 +2644,13 @@ class Hub {
       }
       // To every device of everyone in it, the sender's other devices too, but not the connection it came from.
       var sent = 0;
-      for (final e in room.members.entries.toList()) {
-        if (reader && !room.writers.contains(e.key)) continue;
-        for (final m in e.value.toList()) {
-          if (!identical(m, from) && m.ws.isOpen) {
-            m.ws.add(frame);
-            sent++;
-          }
-        }
+      final targets = room.allDevices;
+      for (var i = 0; i < targets.length; i++) {
+        final m = targets[i];
+        if (identical(m, from) || !m.ws.isOpen) continue;
+        if (reader && !room.writers.contains(m.id)) continue;
+        m.ws.add(frame);
+        sent++;
       }
       traffic?.room(name, down: data.length, up: frame.length * sent);
     }
@@ -2895,7 +2937,10 @@ class Hub {
     // place a member had). The others hear that someone came only with their first device.
     final devices = room.members.putIfAbsent(e.id, () => <_End>[]);
     final first = devices.isEmpty;
-    if (!devices.any((d) => identical(d, e))) devices.add(e);
+    if (!devices.any((d) => identical(d, e))) {
+      devices.add(e);
+      room.invalidateDevices();
+    }
     room.used = true;
     e.rooms.add(at);
     if (ro != null) _takeGrants(room, ro, e);
@@ -2984,14 +3029,16 @@ class Hub {
     final devices = room?.members[e.id];
     if (room == null || devices == null || !devices.any((d) => identical(d, e))) return;
     devices.removeWhere((d) => identical(d, e));
+    room.invalidateDevices();
     // Another device of theirs is still in it: they have not gone.
     if (devices.isNotEmpty) return;
     room.members.remove(e.id);
     if (room.members.isEmpty) {
       _roomGone(key);
     } else {
-      for (final m in room.members.values.expand((d) => d).toList()) {
-        _tell(m.ws, {'room': name, 'went': e.id});
+      final targets = room.allDevices;
+      for (var i = 0; i < targets.length; i++) {
+        _tell(targets[i].ws, {'room': name, 'went': e.id});
       }
     }
     if (key == name || (room.only)) _showLookers(name);
@@ -3050,12 +3097,21 @@ abstract class HubSocket {
   Future<void> close([int? code, String? reason]);
 }
 
+/// WebSocket transports can take larger text once both ends have agreed
+/// to exchange file chunks. Other transports keep their own limits.
+abstract interface class ChunkSocket implements HubSocket {
+  void allowChunks(int textLimit);
+}
+
 /// A WebSocket as the hub holds it ([Hub.accept]).
-class _WebSocketHubSocket implements HubSocket {
+class _WebSocketHubSocket implements ChunkSocket {
   _WebSocketHubSocket(this._ws) : _share = wireHoldOf[_ws] {
     _ws.done.then((_) => _letGo(), onError: (_) => _letGo());
   }
   final WebSocket _ws;
+
+  @override
+  void allowChunks(int textLimit) => frameGuardOf[_ws]?.chunkTextMost = textLimit;
 
   /// Its share of the relay's budget (ws_door.dart): what waits to go out to it.
   final WireHold? _share;
@@ -3223,7 +3279,8 @@ class _Handing {
 /// One connection signed in: a device of [id]'s, with the rooms it is in, the names it watches and the rooms it looks
 /// at without being in them.
 class _End {
-  _End(this.id, this.ws, this.tell, {this.device = '', this.place = '', this.stamps = false, this.greetsOne = false});
+  _End(this.id, this.ws, this.tell, {this.device = '', this.place = '', this.stamps = false, this.greetsOne = false})
+      : idBytes = Uint8List.fromList(Hub._unhex(id));
 
   /// Whether its app greets a newcomer to a room alone ([Hub.toRoomOne]), as it said signing in (`one`): it may come
   /// into rooms of up to [Hub.roomMost], where one that doesn't comes in only below [Hub.maxRoom].
@@ -3236,6 +3293,7 @@ class _End {
   /// Where it came from, as allowances count it ([Hub.placeOf]); '' for a connection made in this program.
   final String place;
   final String id;
+  final Uint8List idBytes;
   final HubSocket ws;
 
   /// Which of its name's devices this is, as it said; empty from an app from before devices.
@@ -3467,4 +3525,10 @@ class _Room {
   int gv = -1;
   /// Each member by name, with every device of theirs in the room.
   final Map<String, List<_End>> members = {};
+
+  /// Flat snapshot of every device currently in the room, invalidated on join/leave so broadcasts iterate safely with
+  /// zero per-packet list allocations.
+  List<_End>? _allDevices;
+  void invalidateDevices() => _allDevices = null;
+  List<_End> get allDevices => _allDevices ??= [for (final list in members.values) ...list];
 }

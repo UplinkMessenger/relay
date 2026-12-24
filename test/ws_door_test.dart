@@ -147,6 +147,24 @@ void main() {
   });
 
   group('the guard, byte by byte', () {
+    test('only storage text may use the negotiated chunk limit', () {
+      FrameGuard linked() {
+        final guard = FrameGuard(most: 1000, first: 100);
+        expect(guard.take(frame(1, [1])), isTrue);
+        return guard..chunkTextMost = 1500;
+      }
+      final hello = FrameGuard(most: 1000, first: 100)..chunkTextMost = 1500;
+      expect(hello.take(frame(1, const [], say: 101)), isFalse);
+      final standard = FrameGuard(most: 1000);
+      expect(standard.take(frame(1, [1])), isTrue);
+      expect(standard.take(frame(1, const [], say: 1001)), isFalse);
+      final storage = linked();
+      expect(storage.take(frame(1, List.filled(900, 1), fin: false)), isTrue);
+      expect(storage.take(frame(0, List.filled(600, 1))), isTrue);
+      expect(storage.take(frame(2, const [], say: 1001)), isFalse);
+      expect(linked().take(frame(1, const [], say: 1501)), isFalse);
+    });
+
     test('a frame that says it is a terabyte long is refused at its header, before anything it says it carries', () {
       final g = FrameGuard(most: 1 << 20);
       final header = frame(2, const [], say: 1 << 40);

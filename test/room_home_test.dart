@@ -202,8 +202,7 @@ void main() {
     expect([y.socket.isOpen, y.socket.other.code], [false, 4012]);
   });
 
-  // Matt, 2026-12-07: "I'm sending messages in general on one device from NJ relay and not seeing it show up on another
-  // device on the NJ relay". Each of two relays that keep each other dials the other, so there are two links between
+  // Each of two relays that keep each other dials the other, so there are two links between
   // them, made at different moments; a connection is held on the rooms' relay under the link it signed in over.
   test('a second link to the rooms\' relay made after someone joined: what they say still reaches the room', () async {
     final (net, home, near) = await twoRelays();

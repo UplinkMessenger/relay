@@ -7,8 +7,8 @@ import 'kept_log.dart';
 import 'p256.dart';
 import 'sha256.dart';
 
-/// A home record: where an account lives, signed by the account (docs/OPEN_NETWORK.md, section 1; Matt, 2026-11-22:
-/// "I'd like the relays to be able to talk to each other"). It is the one thing a relay believes about where someone
+/// A home record: where an account lives, signed by the account (docs/OPEN_NETWORK.md, section 1). It is the one
+/// thing a relay believes about where someone
 /// is: nobody's say-so, the account's own key over these bytes.
 ///
 ///     {"v":1, "a": account name, "k": public key (33 bytes, base64), "h": [1 to 3 relay addresses],

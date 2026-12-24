@@ -8,8 +8,7 @@ import 'package:ghost_relay/secp256k1.dart';
 import 'package:ghost_relay/stardust_bridge.dart';
 
 /// Runs lib/stardust_bridge.dart against the real contracts on a real chain, and says whether each step held: the check
-/// made before the bridge's addresses are given to a relay (Matt, 2026-12-08: "Deploy it to Monad testnet and merge in
-/// the PRs once it's all live and ready").
+/// made before the bridge's addresses are given to a relay.
 ///
 ///     dart run tool/stardust_check.dart --rpc https://testnet-rpc.monad.xyz --token 0x… --bridge 0x… \
 ///       --from-block <the deploy block> --signer-key ~/.config/uplink/stardust/signer.key \

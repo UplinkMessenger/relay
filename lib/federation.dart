@@ -113,7 +113,7 @@ class FedConfig {
         }
       }
     }
-    // Relays kept linked all the time (Matt, 2026-12-05: "all relays should talk to each other"): hubs' addresses or
+    // Relays kept linked all the time: hubs' addresses or
     // hosts, commas between, each dialled as this relay starts and again whenever its link is down, never let go for
     // being idle, and pinged, so /mesh says how far each is.
     final keep = <String>[];
@@ -235,8 +235,7 @@ class FedConfig {
   /// them is passed over.
   final List<String> keep;
 
-  /// One username directory for Uplink's official relays (docs/USERNAME_DIRECTORY.md in the app; Matt, 2026-12-06:
-  /// "All official relays should work together in a mesh so usernames are not suffixed"). [dirVia]
+  /// One username directory for Uplink's official relays (docs/USERNAME_DIRECTORY.md in the app). [dirVia]
   /// (`GHOST_DIR_VIA`), a hub's address: the relay that holds this one's usernames; `claim`, `release`, `name` and
   /// `whois` are passed on to it over the link this one keeps with it, and its answers passed back. [dirFor]
   /// (`GHOST_DIR_FOR`): the relays whose people's usernames this one holds, by their hubs' addresses; only these may
@@ -281,8 +280,8 @@ abstract class FedEnd {
   void gone();
 }
 
-/// Relays that talk to each other (docs/OPEN_NETWORK.md, section 4; Matt, 2026-11-22: "I'd like the relays to be able
-/// to talk to each other"): two people whose apps use different relays can be friends and talk, each through their
+/// Relays that talk to each other (docs/OPEN_NETWORK.md, section 4): two people whose apps use different relays can
+/// be friends and talk, each through their
 /// own relay, and the relays pass their sealed packets to each other.
 ///
 /// - **Off does nothing.** With [FedMode.off] (the default) no key is made or read, no record kept or answered, and
@@ -735,6 +734,8 @@ class Federation {
     _forwardTimer?.cancel();
     if (on && !_forwardCorrupt) await _forwardLog?.close(standing: _forwardRows.length, all: () => _forwardRows);
     if (on) await homes.close();
+    await circleStore?.drain();
+    await publicStore?.drain();
     _closeLinksOnStop();
   }
 
@@ -833,15 +834,19 @@ class Federation {
     }
     if (!_carriesHops(link)) return;
     switch (m['t']) {
+      case 'grant-status' when link.outbound && link.circleStays:
+        _heardGrantStatus(link, m['rooms']);
       case 'grants' when link.circle:
         // Counted: each frame may hold [CircleLimits.grantsEach] grants, an admin's costing a signature for every
         // admin its list names, and nothing held them to any number (audit of 2026-12-11, M3). A circle relay says
         // its grants again when its file changes, looked at every ten seconds, and when one is withdrawn.
         if (!link.grantsSaid.take(_now(), const Duration(minutes: 1), grantsAMinute)) return;
         link.used = _now();
+        final revision = ++link.grantRevision;
         final shown = m['grants'];
         final card = m['keeper'];
         unawaited(_ownersOf(_grantRooms(link.id, shown)).then((owners) {
+          if (revision != link.grantRevision) return;
           if (link.socket.isOpen && _links.contains(link)) _setGrants(link, _goodGrants(link.id, shown, owners, other: link));
           if (card is Map && link.grants.isNotEmpty && _links.contains(link)) onKeeper?.call(link.id, card);
         }));
@@ -864,8 +869,14 @@ class Federation {
       case final String t when link.outbound && link.circleStays && ChunkFrames.asked.contains(t):
         link.used = _now();
         final id = m['id'];
-        final answer = circleStore?.answer(m) ?? (id is int ? <String, Object?>{'t': 'chunk-ans', 'id': id, 'a': 'full', 'left': 0} : null);
-        if (answer != null) _tell(link, answer);
+        bool live() => !_stopped && link.socket.isOpen && _links.contains(link);
+        unawaited(() async {
+          Map<String, Object?>? answer;
+          try {
+            answer = await circleStore?.answerAsync(m, live: live);
+          } catch (_) {}
+          if (id is int && live()) _tell(link, answer ?? {'t': 'chunk-ans', 'id': id, 'a': 'full', 'left': 0});
+        }());
       case 'hop-open':
         _hopOpened(link, m);
       case 'hop-close':
@@ -979,8 +990,8 @@ class Federation {
   /// `ownerOfCircleRoom`: the owner of that circle's Files space, by their Uplink id), or '' where no space here says.
   /// Set by bin/relay.dart. A grant names its circle's owner itself, and signs with whatever key it names: before, a
   /// stranger who made a key, called it a room's owner and signed a grant with it stood as a circle relay, took a
-  /// room's places here and kept its real owner's relays out (audit of 2026-12-11, M3; Matt: "The circle's Files
-  /// space"). Now a grant is believed only where the owner it names is the one the Files space is kept for.
+  /// room's places here and kept its real owner's relays out (audit of 2026-12-11, M3). Now a grant is believed only
+  /// where the owner it names is the one the Files space is kept for.
   String Function(String roomHash)? ownerOfRoom;
 
   static const roomOwnerFresh = RoomConnections.roomOwnerFresh;
@@ -1057,11 +1068,29 @@ class Federation {
     return out;
   }
 
+  // Only live, authenticated outbound links can report status. This is
+  // advisory and never authorizes a room or removes data on its own.
+  void _heardGrantStatus(_Link link, Object? rooms) {
+    if (rooms is! List || rooms.length > config.circleLimits.grantsEach) return;
+    final advertised = ownGrantRooms;
+    link.confirmed = rooms.whereType<String>().where(advertised.contains).toSet();
+  }
+
+  Set<String>? get acceptedGrantRooms {
+    final current = ownGrantRooms;
+    final links = _links.where((l) => l.outbound && l.circleStays && l.socket.isOpen && l.confirmed != null);
+    if (links.isEmpty) return null;
+    return {for (final link in links) ...link.confirmed!.where(current.contains)};
+  }
+
   /// [link]'s grants are now [grants]: kept, or, where none is left, the link dropped.
   void _setGrants(_Link link, Map<String, CircleGrant> grants) {
     link.grants
       ..clear()
       ..addAll(grants);
+    if (link.wantsGrantStatus && _links.contains(link)) {
+      _tell(link, {'t': 'grant-status', 'rooms': grants.keys.toList()});
+    }
     if (grants.isEmpty) {
       _say('circle relay ${link.id.substring(0, 6)} has no good grant left: link dropped');
       link.socket.close(4403, 'no grant');
@@ -1161,12 +1190,18 @@ class Federation {
 
   /// The grants that go in a hello: as many as leave it well inside the first message a hub takes (16 KB); the rest
   /// follow once linked ([_lookAtGrants] sends them all).
+  int _grantCursor = 0;
   List<Map<String, Object?>> _helloGrants() {
     final out = <Map<String, Object?>>[];
     var size = 0;
-    for (final g in _ownGrants) {
-      final n = jsonEncode(g).length + 1;
-      if (size + n > 12 << 10) break;
+    final grants = _ownGrants;
+    for (var i = 0; i < grants.length; i++) {
+      final g = grants[(_grantCursor + i) % grants.length];
+      final n = utf8.encode(jsonEncode(g)).length + 1;
+      if (size + n > 12 << 10) {
+        _grantCursor = (_grantCursor + (i == 0 ? 1 : i)) % grants.length;
+        break;
+      }
       out.add(g);
       size += n;
     }
@@ -1314,8 +1349,19 @@ class Federation {
         if (id is int && PublicFrames.asked.contains(t)) _tell(link, {'t': 'chunk-ans', 'id': id, 'a': Answer.full, 'left': 0});
         return;
       }
-      final answer = store.answer(m);
-      if (answer != null) _tell(link, answer);
+      final id = m['id'];
+      bool live() => !_stopped && link.socket.isOpen && _links.contains(link) && link.publicState == 'public';
+      unawaited(() async {
+        Map<String, Object?>? answer;
+        try {
+          answer = await store.answerAsync(m, live: live);
+        } catch (_) {}
+        if (answer != null && live()) {
+          _tell(link, answer);
+        } else if (id is int && PublicFrames.asked.contains(t) && live()) {
+          _tell(link, {'t': 'chunk-ans', 'id': id, 'a': Answer.full, 'left': store.left});
+        }
+      }());
       return;
     }
     if (link.public && t == 'chunk-ans') {
@@ -2788,7 +2834,7 @@ class Federation {
       // Sharing with everyone: asked of every relay it stays or keeps linked to (the official relays).
       final public = _sharesPublic && (url == config.via || config.keep.contains(url));
       try {
-        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (grants != null) 'keeper': ?_grantsFile?.keeper, if (public) 'public': true}));
+        hello.socket.add(jsonEncode({'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sig), if (config.publicHub.isNotEmpty) 'url': config.publicHub, 'c': hexOf(hello.c!), if (stay) 'stay': true, 'grants': ?grants, if (grants != null) 'grantStatus': 1, if (grants != null) 'keeper': ?_grantsFile?.keeper, if (public) 'public': true}));
       } catch (_) {}
       return;
     }
@@ -2809,6 +2855,7 @@ class Federation {
     // 2026-12-11, M8). The same for what it says of sharing with everyone.
     final askedOf = url == config.via || config.keep.contains(url);
     final made = hello.link = _Link(hello.socket, hello.id!, hello.key!, url, _now(), outbound: true, isVia: url == config.via)..circleStays = askedOf && config.publicHub.isEmpty && _circle && m['stay'] == true && m['standing'] == 'circle';
+    if (made.circleStays) _heardGrantStatus(made, m['acceptedGrants']);
     if (_sharesPublic && askedOf) _heardPublic(made, m);
     _links.add(made);
     // Grants that did not fit in the hello follow it.
@@ -2850,6 +2897,12 @@ class Federation {
 
   /// A link is made: whatever waits for its relay goes.
   void _linked(_Link link) {
+    // A sealed 1 MiB chunk encoded as JSON exceeds the app's wire limit.
+    // Enable it at both ends only after the signed storage handshake.
+    final socket = link.socket;
+    if (socket is ChunkSocket && (_circleLink(link) || _publicLink(link))) {
+      socket.allowChunks(publicFrameMost);
+    }
     // The moves of the last month, so a relay that was down meanwhile retires those ids too.
     for (final e in _moves?.since(movesSaidBack) ?? const <MoveEntry>[]) {
       if (_strangerMoves.contains(e.o)) continue;
@@ -3021,9 +3074,10 @@ class Federation {
     // shares too is told it stands as a circle relay, and what its sharing is in the answer's other fields.
     final pub = url == null && hello['public'] == true && config.public.on ? publicBook.hello(theirs, end.from) : null;
     try {
-      socket.add(jsonEncode({'ok': true, 'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sign), if (standing) 'stay': true, if (circle) 'standing': 'circle' else if (pub != null && pub.admitted) 'standing': 'public', ...?pub?.answer}));
+      socket.add(jsonEncode({'ok': true, 'fed': 1, 'id': id, 'key': base64Encode(key), 'sig': base64Encode(sign), if (standing) 'stay': true, if (circle && hello['grantStatus'] == 1) 'acceptedGrants': grants.keys.toList(), if (circle) 'standing': 'circle' else if (pub != null && pub.admitted) 'standing': 'public', ...?pub?.answer}));
     } catch (_) {}
     final link = _Link(socket, theirs, k, url, _now(), outbound: false, standing: standing, circle: circle)
+      ..wantsGrantStatus = circle && hello['grantStatus'] == 1
       ..wantsStay = url == null && stay
       ..public = pub?.watched ?? false;
     if (circle) {
@@ -3115,8 +3169,7 @@ class Federation {
     // Far past anything a link carries: not a relay that keeps the rules, and nothing more is read from it. What an app
     // says to its own relay goes over the link whole, and back ([roomTo], `roomBack`): up to what the hub reads from an
     // app (Hub.maxMessage), a megabyte. Held to a packet's 64 KB it closed the link under an app's longer words, its
-    // password's backup (Matt, 2026-12-09: "When trying to set a password on a new account it says "The relay server
-    // did not answer.""), dropping every room of that relay's people and answering nothing.
+    // password's backup, dropping every room of that relay's people and answering nothing.
     final most = data is List<int> && data.isNotEmpty && (data[0] == roomOut || data[0] == roomBack) ? roomFrameMost : Hub.maxPacket + 256;
     if ((data is List<int> && data.length > most) || (data is String && data.length > (_publicLink(link) || _circleLink(link) ? publicFrameMost : 65536))) {
       link.socket.close(WebSocketStatus.messageTooBig, 'too big');
@@ -3694,6 +3747,9 @@ class _Link implements HopWire, RoomWire {
 
   /// On the circle relay: the relay it dialled said it stays as one (`"standing": "circle"`).
   bool circleStays = false;
+  bool wantsGrantStatus = false;
+  int grantRevision = 0;
+  Set<String>? confirmed;
 
   /// It dialled with no address and asked to stay (whether or not it may): requests from its managers go over it.
   bool wantsStay = false;

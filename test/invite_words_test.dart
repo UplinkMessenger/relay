@@ -4,8 +4,7 @@ import 'dart:io';
 import 'package:ghost_relay/invite_words.dart';
 import 'package:test/test.dart';
 
-/// Circles' invite words (lib/invite_words.dart; Matt, 2026-11-19: "add the custom invite code word as a default
-/// feature").
+/// Circles' invite words (lib/invite_words.dart).
 void main() {
   final h1 = 'a' * 64, h2 = 'b' * 64;
 

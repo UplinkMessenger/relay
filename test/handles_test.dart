@@ -135,7 +135,7 @@ void main() {
     await h.said(id, {'dir': 'check', 'p': network, 'handle': handle});
   }
 
-  // Matt, 2026-11-21: "make a chrome plugin ... sync the cURL entries across all devices". The Chrome extension
+  // The Chrome extension
   // (messaging/extension) seals the captured cookies and keeps them here; every device of the account reads them.
   test('curl entries: kept per identity, read back, replaced, cleared, and kept across a restart', () async {
     // Nothing kept yet.
@@ -201,7 +201,7 @@ void main() {
     await h.said(bob, {'dir': 'claim', 'name': 'maya'});
     expect(last(bob, 'claim'), containsPair('ok', true));
     // Kept across a restart. Since 2026-11-19 the usernames themselves are kept too, for the admin page's list of who
-    // signed up (Matt: "allow me to see all users who signed up on the relay"); a name given up goes with it.
+    // signed up; a name given up goes with it.
     h.save();
     final file = File('${dir.path}/handles.json').readAsStringSync();
     expect(file, contains('maya.chen'));
@@ -222,7 +222,6 @@ void main() {
     expect(last(carol, 'err'), containsPair('about', 'whois'));
   });
 
-  // Matt, 2026-12-11: "building in an Automod ... to prevent hate speech, racism, bad usernames".
   test('usernames: one with a slur or hate in it, however hidden, is not given; one that only looks like one is', () async {
     for (final name in ['n1gg3r', 'nigger_king', 'Kill.All.Jews', 'f4gg0t99', 'f8ggot', 'r3tard']) {
       expect(Handles.fitName(name), isFalse, reason: name);
@@ -241,8 +240,6 @@ void main() {
   // Matt, 2026-11-19: "Build a new points system into the app called souls ... a simple admin page for me to login to
   // ... make sure only my matt account can access it and allow me to see all users who signed up on the relay and issue
   // special badges and souls".
-  // Matt, 2026-11-20: "add the ability to tie users names to their accounts when they sign back in later or reconnect to
-  // the app so that we can give out bug bounties properly".
   test('the admin list names people as their names are said, keeps names given up, and shows each one\'s account', () async {
     const salt = '0123456789abcdef0123456789abcdef';
     final adminConfig = HandlesConfig(adminUser: 'wisp-keeper-1a2b', adminHash: '$salt:${Handles.adminHashOf(salt, 'open sesame')}');
@@ -283,7 +280,6 @@ void main() {
     expect(users().values.where((u) => u['name'] == 'nobody_here'), isEmpty);
   });
 
-  // Matt, 2026-11-30: "give new users 1k souls".
   test('a new person is given 1,000 souls with their first username, once, however they claim again or come back', () async {
     const dave = 'd4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4';
     final accounts = {carol: 'acct-1', dave: 'acct-1'};
@@ -379,7 +375,6 @@ void main() {
     expect(HandlesConfig.fromEnvironment(const {}).giftPacks, ['alpha'], reason: 'on until turned off');
   });
 
-  // Matt, 2026-11-30: "a shop area in the app ... name effects ... for sale via stardust names should be about 500 stardust".
   test('the shop: a name effect bought for 500 Stardust, the price the relay\'s, once, kept, and refused without the Stardust', () async {
     var a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
     come(a, alice);
@@ -401,7 +396,7 @@ void main() {
     a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
     expect(a.ownedOf(alice), ['ne:aurora']);
     expect(a.soulsOf(alice), 200);
-    // A decoration round the picture and a profile effect (Matt, 2026-12-01), 500 each too.
+    // A decoration round the picture and a profile effect, 500 each too.
     come(a, alice);
     a.giveBounty(alice, 1000, 'test');
     await a.said(alice, {'dir': 'shop-buy', 'item': 'd:saturn'});
@@ -439,7 +434,7 @@ void main() {
     expect(restored.soulsOf(alice), 0);
   });
 
-  // Matt, 2026-12-02: the Galaxy nameplate "for 5,000 stardust ... have the badge cost additional stardust to level up".
+  // The Galaxy nameplate "for 5,000 stardust ... have the badge cost additional stardust to level up".
   test('the shop: the Galaxy nameplate for 5,000 Stardust, each level after at its own price, one only after the one before', () async {
     final a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
     come(a, alice);
@@ -464,7 +459,7 @@ void main() {
     expect(a.ownedOf(bob), isEmpty);
   });
 
-  // Matt, 2026-12-03: the Lotus frame "with the same pricing as the nametag".
+  // The Lotus frame "with the same pricing as the nametag".
   test('the shop: the Lotus decoration priced and levelled as the Galaxy nameplate', () async {
     final a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
     come(a, alice);
@@ -486,7 +481,7 @@ void main() {
     expect(last(alice, 'shop-buy'), containsPair('err', 'needs'));
   });
 
-  // Matt, 2026-12-03: the Orbit set "at half the price of the current galaxy / wing frames".
+  // The Orbit set "at half the price of the current galaxy / wing frames".
   test('the shop: the Orbit frame and the Orbit plate at half the Galaxy price, each levelled apart', () async {
     final a = Handles(dataDir: dir, config: config, fetch: net.fetch)..load();
     come(a, alice);
@@ -590,8 +585,7 @@ void main() {
     expect(last(alice, 'admin'), containsPair('ok', false));
   });
 
-  // Matt, 2026-11-20: "I would like users to be able to develop and submit their own plugins to our plugin marketplace
-  // and I'd like to be able to verify them for the store through a review process". The Marketplace's review rides on
+  // The Marketplace's review rides on
   // the admin page's sign-in (relay/lib/market.dart), so a sign-in is now the connection's that made it, and it ages.
   group('the admin page\'s sign-in, for the Marketplace', () {
     const salt = '0123456789abcdef0123456789abcdef';
@@ -698,7 +692,6 @@ void main() {
     });
   });
 
-  // Matt, 2026-11-20: "allow the user to choose one badge to showcase next to their names don't show them all".
   test('one badge shown beside a name: the one its holder chose of theirs, else their highest', () async {
     const salt = '0123456789abcdef0123456789abcdef';
     final adminConfig = HandlesConfig(adminUser: 'k', adminHash: '$salt:${Handles.adminHashOf(salt, 'pw')}');
@@ -753,7 +746,6 @@ void main() {
     expect(again[bob], 'early_bird');
   });
 
-  // Matt, 2026-11-15: "add them to a ignore or archive list on my ghost account specifically".
   test('an install keeps one sealed blob for itself, across a restart; no one else gets it', () async {
     await h.said(alice, {'dir': 'kept'});
     expect(last(alice, 'kept')!['blob'], isNull);
@@ -1224,8 +1216,7 @@ void main() {
       final done = await get('/link/discord/callback?code=good&state=$s2');
       expect(done.status, 200);
       expect(done.body, contains('@maya on Discord is linked'));
-      // What Discord said of the account comes with it, for the app to fill in a profile from (Matt, 2026-11-19: "sign
-      // up with discord"); it is not kept.
+      // What Discord said of the account comes with it, for the app to fill in a profile from; it is not kept.
       expect(last(alice, 'linked'), {
         'dir': 'linked',
         'p': 'discord',

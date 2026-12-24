@@ -6,8 +6,8 @@ import 'eip712.dart';
 import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
-/// Moving every Stardust balance the relay keeps onto the token (Matt, 2026-12-09: "Please migrate all stardust balances
-/// from the relay to on contract"). tool/stardust_migrate.dart runs it; this is the part that can be tested.
+/// Moving every Stardust balance the relay keeps onto the token. tool/stardust_migrate.dart runs it; this is the part
+/// that can be tested.
 ///
 /// How a balance moves: the relay signs vouchers for it, as a withdrawal does (stardust_bridge.dart), to the wallet the
 /// account linked, and takes it out of the account. The vouchers are written into `stardust_bridge.json` like any

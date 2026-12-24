@@ -7,10 +7,7 @@ import 'dart:math';
 import 'kept_whole.dart';
 import 'sha256.dart';
 
-/// Invites waiting for someone who is not on Uplink yet (Matt, 2026-11-17: "when adding people to the space we
-/// should have a suggested list of our contacts to add if they're not on ghost yet it should send them a text saying
-/// they've been invited to join a space in ghost with a link that eventually follows through after they setup their
-/// account").
+/// Invites waiting for someone who is not on Uplink yet.
 ///
 /// The text itself goes from the inviter's own phone, with the space's or circle's link in it. This keeps a copy of
 /// that invite for the day the person sets the app up, so it is waiting for them even if the text is lost or the link
