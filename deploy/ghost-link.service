@@ -1,7 +1,7 @@
 # A link helper for Uplink's direct links as a systemd service (docs/SELF_HOSTING.md, "A link helper for
 # direct links"): iroh's relay server, with the settings in deploy/link-helper.toml.example.
 #
-#   tool/build-link.sh host                # on the server (Rust 1.91 or later); or `tool/build-link.sh` elsewhere, with zig
+#   tool/build/build-link.sh host                # on the server (Rust 1.91 or later); or `tool/build/build-link.sh` elsewhere, with zig
 #   sudo useradd --system --no-create-home --shell /usr/sbin/nologin ghost-link
 #   sudo install -d -o root -g root -m 755 /opt/ghost-link
 #   sudo install -o root -g root -m 755 build/link/host/iroh-relay /opt/ghost-link/iroh-relay
@@ -13,7 +13,7 @@
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ghost-link
 #   curl https://relay.example.com:7843/healthz                                                # {"status":"ok","version":"1.5.0",…}
 #
-# tool/deploy-link.mjs writes this file to our own server: what changes here changes there.
+# tool/release/deploy-link.mjs writes this file to our own server: what changes here changes there.
 
 [Unit]
 Description=Uplink link helper: iroh's relay server, for direct links between devices
