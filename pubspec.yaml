@@ -1,3 +1,4 @@
+# The relay server. The app also depends on this package, to run a relay on a person's own computer (lib/relay_host/).
 name: ghost_relay
 description: "Uplink's relay: passes sealed frames between a phone and the computer it is paired with."
 publish_to: 'none'

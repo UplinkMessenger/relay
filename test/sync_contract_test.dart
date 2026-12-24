@@ -1,3 +1,5 @@
+// What the relay promises an account's synced data: no write over a newer one, nothing lost in a restart, and a refusal
+// rather than a guess when its journal is damaged.
 import 'dart:convert';
 import 'dart:io';
 

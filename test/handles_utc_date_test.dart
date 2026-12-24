@@ -1,3 +1,5 @@
+// Dates of claimed usernames and phone numbers mean the same day wherever the relay runs, clock changes included.
+// The workflows run it again with the clock set to Rome, which is where it would show.
 import 'dart:io';
 
 import 'package:ghost_relay/handles.dart';

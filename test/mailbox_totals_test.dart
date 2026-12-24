@@ -1,3 +1,5 @@
+// The relay keeps running totals of what each mailbox holds. Here they are compared with counting it all again,
+// over random bursts, refusals and expiry.
 import 'dart:math';
 import 'dart:typed_data';
 

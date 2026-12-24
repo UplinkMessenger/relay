@@ -1,3 +1,5 @@
+// How much room is left on a Windows drive, for the limits in services/relay/lib/traffic.dart.
+// On a Mac or Linux that file asks the df command instead.
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
