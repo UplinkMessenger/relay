@@ -38,7 +38,7 @@ abstract final class PackLimits {
 }
 
 /// The most issues one check keeps, the last of them saying how many more there were: the app's own number
-/// (lib/plugins/pack/manifest.dart), so the two say the same of a package with too many problems to list.
+/// (packages/uplink_plugin_kit/lib/manifest.dart), so the two say the same of a package with too many problems to list.
 const int packIssuesMost = 100;
 
 /// A plugin's id (3 to 24 lower-case letters and digits, a letter first), a version (three numbers, none with a

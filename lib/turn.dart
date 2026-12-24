@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 /// The media relay a call falls back on when two devices can't reach each other directly.
 ///
-/// A call's sound and picture go device to device (WebRTC, lib/voice/rtc.dart in the app). Where both sit behind
+/// A call's sound and picture go device to device (WebRTC, packages/uplink_voice/lib/rtc.dart in the app). Where both sit behind
 /// routers that won't let a stranger's packets in (a phone on a mobile network, a strict office or hotel network), no
 /// direct path exists and the call never connects. A TURN server (coturn, on the box beside this relay) passes the
 /// packets between them instead. What it passes is still WebRTC's own encryption (DTLS-SRTP), keyed between the two

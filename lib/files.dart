@@ -19,7 +19,7 @@ import 'traffic.dart';
 /// for a room, so the files are kept here, on the relay's disk, under `/files/<space>`.
 ///
 /// - **What it sees.** Blobs and their sizes, and the hub name of whoever wrote each. Every file is sealed on the phone
-///   before it leaves (AES-256-GCM in chunks, lib/net/file_seal.dart in the app) with a key in the file's own
+///   before it leaves (AES-256-GCM in chunks, packages/uplink_crypto/lib/file_seal.dart in the app) with a key in the file's own
 ///   description, and that description is sealed in turn with a key made from the space's seed, which never comes
 ///   here. The list of what a space holds is a log of sealed operations it keeps in order and hands back.
 /// - **Who gets in.** Every request carries `Authorization: Ghost <token>`, the space's token, made from its seed; the

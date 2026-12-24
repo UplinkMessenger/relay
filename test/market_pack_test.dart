@@ -112,7 +112,7 @@ void main() {
     expect(issues(form), contains(('bad_form','rules.form')));
   });
   group('canonical JSON', () {
-    // The app's vectors (lib/plugins/pack/canonical.dart): the relay's copy must give the same bytes and hashes.
+    // The app's vectors (packages/uplink_plugin_kit/lib/canonical.dart): the relay's copy must give the same bytes and hashes.
     final vectors = [
       (r'{"b":1,"a":[true,false,null],"c":{"y":"é\"\\\n","x":-5}}', r'{"a":[true,false,null],"b":1,"c":{"x":-5,"y":"é\"\\\n"}}', 57, '4157b09b53d6d810c08dc572c9b40fdb8ea1b09626f8a5a7b13e7aef2899b5fd'),
       (r'{"z":"\u0001\t\u001f","emoji":"👻","slash":"a/b","lt":"<&>"}', r'{"emoji":"👻","lt":"<&>","slash":"a/b","z":"\u0001\t\u001f"}', 62, '45b8ee121777576252e347968447e5cddbc0772ab78c5b729744d2a8130965f0'),

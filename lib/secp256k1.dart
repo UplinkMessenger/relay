@@ -5,7 +5,7 @@ import 'sha256.dart';
 
 /// secp256k1 with Dart's own BigInt and nothing else, for accounts.dart: who wrote to an account is whoever's signature
 /// recovers to its address, as an Ethereum wallet's personal_sign does (EIP-191). The app signs with pointycastle
-/// (lib/account/account_crypto.dart); test/account_crypto_test.dart in the app holds this to the same addresses. Like
+/// (packages/uplink_crypto/lib/account_crypto.dart); test/account_crypto_test.dart in the app holds this to the same addresses. Like
 /// p256.dart it handles nothing secret but in [sign], which is here for the tests, and so need not be constant-time.
 ///
 /// [signDigest] is the one exception, for the Stardust bridge's vouchers (stardust_bridge.dart): it signs a 32-byte

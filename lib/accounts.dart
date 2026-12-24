@@ -13,7 +13,7 @@ import 'sha256.dart';
 
 /// Uplink accounts. The app makes an account from twelve recovery words: an
 /// Ethereum-style address is its id, and a backup of the Uplink identity is sealed twice on the phone, once with the
-/// password and once with the words (lib/account/account_crypto.dart in the app). This keeps the two sealed blobs, and
+/// password and once with the words (packages/uplink_crypto/lib/account_crypto.dart in the app). This keeps the two sealed blobs, and
 /// can open neither.
 ///
 /// - **An account** is kept by its address: the Uplink identity it belongs to (the hub's name for it and its P-256 key,
