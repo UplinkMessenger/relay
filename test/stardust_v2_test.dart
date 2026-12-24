@@ -231,7 +231,7 @@ void main() {
   }
 
   group('what the contracts check', () {
-    test('the digests and signatures are the shared vectors (contracts/stardust/test/StardustV2.t.sol)', () {
+    test('the digests and signatures are the shared vectors (UplinkMessenger/contracts test/StardustV2.t.sol)', () {
       const k1 = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf', k2 = '0x2b5ad5c4795c026514f8317c7a215e218dccd6cf';
       final key1 = [...List.filled(31, 0), 1];
       expect(Eip712.hex0x(StardustV2Typed.domain(10143, token)), '0xa420ebacf65921e8ce726e65d5db62e138bff47b458ab0679f377e72abacc0b8');

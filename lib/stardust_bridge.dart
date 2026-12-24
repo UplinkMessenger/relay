@@ -12,8 +12,8 @@ import 'p256.dart';
 import 'secp256k1.dart';
 import 'sha256.dart';
 
-/// Stardust to the chain and back. The design is the app's docs/stardust_token.md. Its contracts are the
-/// app's contracts/stardust/: an ERC-20 (`Stardust`) and the bridge that mints it (`StardustBridge`), on Monad.
+/// Stardust to the chain and back. The design is the app's docs/stardust_token.md. Its contracts are in
+/// UplinkMessenger/contracts: an ERC-20 (`Stardust`) and the bridge that mints it (`StardustBridge`), on Monad.
 ///
 /// The app's Stardust stays here, in handles.dart, as it always has: earned and spent without a chain. This is only the
 /// edge, and only free Stardust crosses it (stardust_buckets.dart):
@@ -831,7 +831,7 @@ class StardustBridge {
   }
 }
 
-/// A withdrawal as the bridge contract checks it (contracts/stardust/src/StardustBridge.sol in the app):
+/// A withdrawal as the bridge contract checks it (UplinkMessenger/contracts src/StardustBridge.sol):
 /// `Voucher(address to,uint256 amount,bytes32 id,uint64 deadline)`, signed under the domain
 /// ("Stardust Bridge", "1", the chain, the bridge's address). [amount] is in the token's smallest units.
 class Voucher {

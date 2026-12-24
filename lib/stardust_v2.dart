@@ -10,7 +10,7 @@ import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
 /// Stardust v2: the chain is the only ledger. The design is the app's docs/stardust_token.md, "v2"; the contracts are
-/// the app's contracts/stardust/src/StardustV2.sol and StardustBridgeV2.sol.
+/// the contracts repository's src/StardustV2.sol and StardustBridgeV2.sol.
 ///
 /// - **Balances** are the token's `balanceOf(wallet)` for the wallet an account linked (stardust_bridge.dart keeps the
 ///   links), read here and kept a little while ([balanceLife]), read again whenever a log touches that wallet.
@@ -1028,7 +1028,7 @@ class StardustV2Config {
 
   /// The gas given a claim and a spend or send. Monad bills the whole limit, so they are kept near what is used: a v1
   /// claim to a new holder took 145,811 on Monad's testnet; a spend or send takes 54–89k on Ethereum's schedule
-  /// (contracts/stardust/README.md), more on Monad's for its cold storage. At 102 gwei, 0.020 and 0.015 MON.
+  /// (UplinkMessenger/contracts README.md), more on Monad's for its cold storage. At 102 gwei, 0.020 and 0.015 MON.
   final int claimGas, spendGas;
 
   /// The most the payer offers for a unit of gas, in gwei (`GHOST_STARDUST_MAX_GWEI`, 500 unless set; [ChainFees]).

@@ -13,7 +13,7 @@ import 'sha256.dart';
 import 'stardust_v2.dart';
 
 /// Usernames as records on the chain (the app's docs/onchain_usernames.md). The contract is the app's
-/// contracts/stardust/src/UplinkNames.sol: a
+/// UplinkMessenger/contracts src/UplinkNames.sol: a
 /// username's hash to the identity's P-256 key, changed only with that key's own signature. This relay keeps its rules
 /// and pays the gas, from the contract's `registrar`: a key of its own ([NamesChainConfig.registrarKey]), or Stardust
 /// v2's payer key where none is given, which only a testnet takes:

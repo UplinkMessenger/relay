@@ -9,7 +9,7 @@ import 'rewards.dart';
 import 'secp256k1.dart';
 import 'stardust_v2.dart' show StardustSend;
 
-/// Relay proofs on Monad (GMFB-160; the app's docs/relay_proofs.md, and contracts/stardust/src/RelayProofs.sol).
+/// Relay proofs on Monad (GMFB-160; the app's docs/relay_proofs.md, and UplinkMessenger/contracts src/RelayProofs.sol).
 ///
 /// Relay rewards (rewards.dart) were paid on one relay's word: the relay that keeps Stardust looked at each claimed
 /// relay and paid what it counted. Now several relays look, each signs what it saw, and the day goes on the chain:

@@ -13,7 +13,7 @@ import 'package:ghost_relay/sha256.dart';
 import 'package:ghost_relay/stardust_v2.dart';
 import 'package:test/test.dart';
 
-/// UplinkNames as the contract is (the app's contracts/stardust/src/UplinkNames.sol), written again here from the
+/// UplinkNames as the contract is (the contracts repository's src/UplinkNames.sol), written again here from the
 /// contract and not from names_chain.dart: its calldata read back field by field, every signature checked over bytes
 /// laid out here, the registrar alone claiming and moving, a moved id retired. A call that would revert says so and
 /// changes nothing; a transaction sent that reverts is counted ([reverted]), as it would burn gas.
