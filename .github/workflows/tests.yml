@@ -13,39 +13,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # The relay goes where Uplink keeps it (services/relay), beside the few of Uplink's folders and the plugin kit that
+      # some tests compare it with. Without them those tests fail or are skipped.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          repository: UplinkMessenger/Uplink
+          ref: 4d76722d6fc68af1d24dabb0abdc64f3a78625b9
+          sparse-checkout: |
+            lib/market
+            lib/plugins
+            test/fixtures
+            test/vectors
+            tool/release
+            tool/web
           persist-credentials: false
-          path: relay
-      # Exercise the same schema parity tests as the full Uplink checkout.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: UplinkMessenger/plugin-kit
-          ref: b02105c316e431304438f20dddd924044a8ce806
+          ref: 48f41bfb006043afadf1eb1184b28c8eee3b9d3e
           path: packages/uplink_plugin_kit
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: UplinkMessenger/Uplink
-          ref: 4e7cd1f3eba072c0070157e6fce09c2e270ea9eb
-          path: fixtures
-          sparse-checkout: test/fixtures/packs
+          path: services/relay
           persist-credentials: false
-      - name: Include the app's marketplace parity fixtures
-        run: |
-          test -s fixtures/test/fixtures/packs/bills.uplinkplugin
-          ln -s "$GITHUB_WORKSPACE/fixtures/test" test
+      - run: test -s test/fixtures/packs/bills.uplinkplugin
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
         with:
           sdk: 3.11.6
       - run: dart pub get
-        working-directory: relay
+        working-directory: services/relay
       - run: dart analyze lib bin test
-        working-directory: relay
+        working-directory: services/relay
       - run: dart test -j 2 --timeout 4x
-        working-directory: relay
+        working-directory: services/relay
       - name: Exercise local-date boundaries outside UTC
-        working-directory: relay
+        working-directory: services/relay
         env:
           TZ: Europe/Rome
         run: dart test test/stardust_locks_test.dart test/handles_utc_date_test.dart
