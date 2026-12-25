@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Names across relays (lib/federation.dart; docs/OPEN_NETWORK.md, section 4): `@maya@b.test` is asked of b.test over
+/// Names across relays (lib/federation.dart; docs/network/open-network.md, section 4): `@maya@b.test` is asked of b.test over
 /// a link, and answered to the app with her name, key and home record.
 void main() {
   late FakeNet net;

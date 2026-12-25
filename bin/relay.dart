@@ -108,7 +108,7 @@ Future<void> _main(List<String> args) async {
   final verbose = args.contains('--verbose');
   // The pairings' relay at /relay/<channel>, and the hub people's apps find each other through at /hub.
   // The handles people linked are kept beside the pairings; the networks' sign-ins come from the environment
-  // (GHOST_DISCORD_ID and the rest: handles.dart, docs/me.md in the app), and one that is not set is off.
+  // (GHOST_DISCORD_ID and the rest: handles.dart, docs/app/me.md in the app), and one that is not set is off.
   final data = Directory(option('data', 'relay-data'));
   final handles = Handles(dataDir: data, config: HandlesConfig.fromEnvironment(env), verbose: verbose, welcome: Handles.welcomeSouls);
   // Waking a closed iPhone (pushes.dart): Apple's key from the environment (GHOST_APNS_KEY_FILE and the rest);
@@ -126,7 +126,7 @@ Future<void> _main(List<String> args) async {
   // Files spaces' sealed files, under the data folder; their limits from the environment (GHOST_FILES_MAX_FILE and the
   // rest: files.dart), each with a default where it is not set. With circles on (GHOST_FED_CIRCLES), a circle's
   // spaces also have its circle relays' room, their files' chunks placed on them over their links (circle_relays.dart;
-  // the app's docs/CIRCLE_RELAYS.md, section 5).
+  // the app's docs/network/circle-relays.md, section 5).
   final circleLink = federation != null && fedConfig.circles ? federation.circleLink : null;
   final files = Files(dir: Directory('${data.path}/files'), config: FilesConfig.fromEnvironment(env), verbose: verbose, circles: circleLink);
   // Whose a circle's room is, for a relay's grant to keep it (audit of 2026-12-11, M3): the owner of the circle's Files
@@ -136,13 +136,13 @@ Future<void> _main(List<String> args) async {
   // verified it (invites.dart).
   final invites = Invites(dataDir: data, phoneKeyOf: handles.phoneKeyOf, whoOf: handles.whoOf, verbose: verbose);
   // Uplink accounts' sealed backups, by address (accounts.dart): usernames and the texted code for a verified number
-  // are handles'. Identities that moved to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md): kept in
+  // are handles'. Identities that moved to new keys (moves.dart; the app's docs/security/compromise-recovery.md): kept in
   // moves.json, read by
   // the hub (the hello, packets), the usernames (a contested one frozen) and the accounts (acct-move, "This wasn't me").
   final moves = Moves(dataDir: data);
   handles.moves = moves;
   // GHOST_ACCT_APPROVAL=1: a sign-in by password with no texted code waits for a device already signed in to approve it
-  // (accounts.dart; the app's docs/DEVICE_APPROVAL.md). Off, sign-ins are answered as before.
+  // (accounts.dart; the app's docs/security/device-approval.md). Off, sign-ins are answered as before.
   final accounts = Accounts(dataDir: data, handles: handles, moves: moves, verbose: verbose, approval: env['GHOST_ACCT_APPROVAL'] == '1',
       newADay: int.tryParse((env['GHOST_ACCT_NEW_A_DAY'] ?? '').trim()), most: int.tryParse((env['GHOST_ACCT_MOST'] ?? '').trim()), megabytes: int.tryParse((env['GHOST_ACCT_MB'] ?? '').trim()));
   // The account each identity belongs to, on the admin page (handles.dart, accountOf).
@@ -192,7 +192,7 @@ Future<void> _main(List<String> args) async {
   // Hops to other relays (hop.dart): GHOST_HOP=on carries an app's connection on to the relays in GHOST_HOP_TO
   // (satellite.im and gogho.st unless set), so they see this relay's address and not the device's. Off unless set.
   final hostsHop = Hop.fromEnvironment(env);
-  // Hops to circle relays over their links (hop.dart, `/hop?relay=`; docs/CIRCLE_RELAYS.md in the app, section 4): on a
+  // Hops to circle relays over their links (hop.dart, `/hop?relay=`; docs/network/circle-relays.md in the app, section 4): on a
   // relay that links circle relays (GHOST_FED_CIRCLES=on) and on a circle relay (GHOST_FED_GRANTS), whether or not it
   // carries hops to hosts. Neither set, nothing changes.
   final circleHops = federation != null && (fedConfig.circles || fedConfig.grantsFile.isNotEmpty);
@@ -226,7 +226,7 @@ Future<void> _main(List<String> args) async {
   // keepers of relays it links with, counted from what it carries with them. GHOST_REWARD_TO=<Uplink id> on a keeper's
   // own relay, with GHOST_FED on: it says at /reward whose it is, so they can claim it in the app.
   //
-  // Stardust's buckets (stardust_buckets.dart; the app's docs/stardust_token.md): GHOST_STARDUST=1 on the relay that
+  // Stardust's buckets (stardust_buckets.dart; the app's docs/payments/stardust-token.md): GHOST_STARDUST=1 on the relay that
   // keeps Stardust. Gifts (the welcome, bounties, the admin page's, invite rewards) are bound and never leave the app,
   // relay rewards are held 30 days, and only what is free may be withdrawn to the chain. The balances there are when
   // it is first turned on are all bound (once, after handles.json is read: below). Off, everything is as it was.
@@ -239,7 +239,7 @@ Future<void> _main(List<String> args) async {
   // day unless GHOST_STARDUST_RELAY_POOL says otherwise) and signed answers only (2026-12-08 audit: unset, every stub
   // was paid in full). Keepers, and the people a relay carried for, are counted as established people either way.
   final poolSaid = int.tryParse((env['GHOST_STARDUST_RELAY_POOL'] ?? '').trim());
-  // Relay proofs on Monad (relay_proofs.dart; the app's docs/relay_proofs.md): GHOST_PROOFS_CONTRACT, and
+  // Relay proofs on Monad (relay_proofs.dart; the app's docs/payments/relay-proofs.md): GHOST_PROOFS_CONTRACT, and
   // GHOST_PROOFS_WATCH=1 on each official relay (a watcher, signing what it saw of every claimed relay each day), and
   // GHOST_PROOFS=1 with GHOST_PROOFS_WATCHERS on the relay that pays rewards (the keeper: a relay fewer than the
   // contract's quorum of watchers saw up earns nothing, and each day goes on the chain from v2's payer key). The
@@ -295,7 +295,7 @@ Future<void> _main(List<String> args) async {
   // A keeper who moved to new keys: their claimed relays go to the new id once the move's window closes.
   if (rewards != null) hub.onSettled.add(rewards.moveKeeper);
   // Stardust for the storage circle relays give their circles (storage_pay.dart; the app's
-  // docs/circle_storage_pay.md). GHOST_STORAGE_PAY=1 on the relay that keeps Stardust and links circle relays
+  // docs/payments/circle-storage-pay.md). GHOST_STORAGE_PAY=1 on the relay that keeps Stardust and links circle relays
   // (GHOST_FED_CIRCLES=on): counted from this relay's own Files index every hour, a chunk of each relay checked, paid
   // once a day out of GHOST_STARDUST_STORAGE_POOL (2,000 unless it says), held 30 days where the buckets are on, to the
   // keeper each relay's card names. Off by default.
@@ -494,7 +494,7 @@ Future<void> _main(List<String> args) async {
     vpn?.chainOnly = true;
     hub.onSettled.add(v2.moved);
   }
-  // Usernames as records on the chain (names_chain.dart; the app's docs/onchain_usernames.md), with v2 on and
+  // Usernames as records on the chain (names_chain.dart; the app's docs/payments/onchain-usernames.md), with v2 on and
   // GHOST_NAMES_CHAIN_CONTRACT set: sent and paid for by the contract's registrar, the key in
   // GHOST_NAMES_REGISTRAR_KEY_FILE, else v2's payer (never on a main network). Only on the relay that
   // keeps the one directory (uplink-main).

@@ -5,7 +5,7 @@ import 'dart:io';
 import 'kept_whole.dart';
 import 'move.dart';
 
-/// Retired identities: who moved to new keys (the app's docs/COMPROMISE_RECOVERY.md, sections 3 and 4; stage 2). Kept
+/// Retired identities: who moved to new keys (the app's docs/security/compromise-recovery.md, sections 3 and 4; stage 2). Kept
 /// in `moves.json` beside `handles.json`, the same way (the whole file written to one beside and renamed over), and
 /// kept for good: a few hundred bytes each. Between writes of the whole file, each change is a line in a file beside it
 /// ([Moves.save]).

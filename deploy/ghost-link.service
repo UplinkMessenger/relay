@@ -1,4 +1,4 @@
-# A link helper for Uplink's direct links as a systemd service (docs/SELF_HOSTING.md, "A link helper for
+# A link helper for Uplink's direct links as a systemd service (docs/network/self-hosting.md, "A link helper for
 # direct links"): iroh's relay server, with the settings in deploy/link-helper.toml.example.
 #
 #   tool/build/build-link.sh host                # on the server (Rust 1.91 or later); or `tool/build/build-link.sh` elsewhere, with zig

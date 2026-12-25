@@ -24,7 +24,7 @@ import 'vpn_authority.dart';
 import 'web_app.dart';
 import 'ws_door.dart';
 
-/// Uplink's relay (docs/desktop.md): a WebSocket server a phone and the computer it is paired with both dial
+/// Uplink's relay (docs/app/desktop.md): a WebSocket server a phone and the computer it is paired with both dial
 /// out to when they are on different networks. It passes what one sends to the other while both are connected, and
 /// that is all.
 ///
@@ -289,7 +289,7 @@ class Relay {
   bool _souls(List<String> segments) => souls != null && segments.length == 2 && segments[0] == 'souls' && (segments[1] == 'send' || segments[1] == 'receipt');
 
   /// Whether [segments] is a Files space's files, which the app's page at [appOrigin] lists, reads and writes from a
-  /// build with Files spaces (docs/OPEN_NETWORK.md, part 6): `/files/<space>...`, and this relay keeps files. Every
+  /// build with Files spaces (docs/network/open-network.md, part 6): `/files/<space>...`, and this relay keeps files. Every
   /// request still needs the space's token, and every write its signature, as from the app; the browser's rule only
   /// stops other pages reading the answers, and so it is for the app's page alone.
   bool _filesFromTheApp(List<String> segments) => segments.length >= 2 && segments[0] == 'files' && files != null;

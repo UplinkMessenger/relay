@@ -92,7 +92,7 @@ class Hub {
     }
   }
 
-  // --- identities that moved to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md, sections 3 and 4) ---------
+  // --- identities that moved to new keys (moves.dart; the app's docs/security/compromise-recovery.md, sections 3 and 4) ---------
   //
   // Someone who thinks a device of theirs was copied starts over with new words and a new identity, and the old one signs
   // that it moved. From then on this relay never takes the old id as anyone: its hello is refused with the move, every
@@ -806,7 +806,7 @@ class Hub {
   /// When this hub started, by its own clock. Said with each sign-in (`"since"`, beside its time now, `"now"`): what it
   /// kept for someone lives in memory and goes with a restart, so an app that knows when the relay started knows a
   /// packet it was told was kept before then is gone with it, and is no fault of the relay's (the app's
-  /// docs/OPEN_NETWORK.md, section 3). An app from before passes over both. Where what is held is kept on disk
+  /// docs/network/open-network.md, section 3). An app from before passes over both. Where what is held is kept on disk
   /// ([keepHeld]) and the hub before this one stopped cleanly with nothing held in memory alone, it is when that one
   /// started: nothing kept since then went with the restart.
   DateTime get started => _started;
@@ -821,20 +821,20 @@ class Hub {
   /// The most in one room for apps that greet a newcomer alone ([maxRoom] for those that don't): `GHOST_ROOM_MOST`.
   /// Each message in a room is written once for each device in it, so this is what one message there can cost.
   final int roomMost;
-  /// What this relay passes on to circle relays (circle_relays.dart, docs/CIRCLE_RELAYS.md section 5): what a circle's
+  /// What this relay passes on to circle relays (circle_relays.dart, docs/network/circle-relays.md section 5): what a circle's
   /// rooms keep, and packets held for someone from someone they share a circle with. Nothing where null, as before.
   final CircleCopies? circles;
   late final HeldStore? _store = keepHeld && (heldDir != null || dataDir != null) ? HeldStore(heldDir ?? Directory('${dataDir!.path}/held')) : null;
 
   /// Where the held store is kept, where not under [dataDir] (`held/`): a circle relay's history on the drive its host
-  /// chose (docs/CIRCLE_RELAYS.md, section 2).
+  /// chose (docs/network/circle-relays.md, section 2).
   final Directory? heldDir;
 
   /// The store, for a test; null where [keepHeld] is off.
   HeldStore? get heldStore => _store;
 
   /// The link helpers this relay's people use for direct links between their devices (the app's
-  /// docs/OPEN_NETWORK.md, section 2): servers that help two devices find each other and carry their sealed traffic
+  /// docs/network/open-network.md, section 2): servers that help two devices find each other and carry their sealed traffic
   /// when no straight path can be made. Said to each app as it signs in (`"helpers"` beside `"ok"`), as the call
   /// relay is handed out with a room; from `GHOST_LINK_HELPERS`. With none nothing is said, and an app from before
   /// passes it over either way. Set again (a relay hosted from the app, as its device's Direct comes to know helpers),
@@ -2183,7 +2183,7 @@ class Hub {
         }
         turn = null;
         // An identity that moved: refused with the move, so an honest device of the person that was away learns of it,
-        // and a copied one is shut out (docs/COMPROMISE_RECOVERY.md in the app, section 4). Before the signature: the
+        // and a copied one is shut out (docs/security/compromise-recovery.md in the app, section 4). Before the signature: the
         // move is said to anyone who asks after the old id anyway.
         if (moves.retired('$id')) {
           refused = true;

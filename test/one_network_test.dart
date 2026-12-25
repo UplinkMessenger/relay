@@ -170,7 +170,7 @@ void main() {
     expect([own['id'], own['here']], [maya.id, true]);
   });
 
-  // A sign-in by password approved by a device (accounts.dart, `approval`; the app's docs/DEVICE_APPROVAL.md): the
+  // A sign-in by password approved by a device (accounts.dart, `approval`; the app's docs/security/device-approval.md): the
   // accounts are the box's, the account's device and the new one are each on a near relay, and the asking, the prompt,
   // the answer and the go-ahead all cross the link.
   test('a sign-in waiting for a device: asked, answered and told over the link, the asker and the device both on the near relay', () async {

@@ -9,7 +9,7 @@ import 'keccak.dart';
 import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
-/// Stardust v2: the chain is the only ledger. The design is the app's docs/stardust_token.md, "v2"; the contracts are
+/// Stardust v2: the chain is the only ledger. The design is the app's docs/payments/stardust-token.md, "v2"; the contracts are
 /// the contracts repository's src/StardustV2.sol and StardustBridgeV2.sol.
 ///
 /// - **Balances** are the token's `balanceOf(wallet)` for the wallet an account linked (stardust_bridge.dart keeps the

@@ -13,7 +13,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Stardust for the storage circle relays give (lib/storage_pay.dart; the app's docs/circle_storage_pay.md): counted
+/// Stardust for the storage circle relays give (lib/storage_pay.dart; the app's docs/payments/circle-storage-pay.md): counted
 /// from the Files index, only what others wrote, checked by asking for a chunk, paid by the day out of a pool.
 final _random = Random(11);
 List<int> _bytes() => List.generate(32, (_) => _random.nextInt(256));

@@ -5,7 +5,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// One username directory for Uplink's official relays (GHOST_DIR_VIA, GHOST_DIR_FOR; docs/USERNAME_DIRECTORY.md in the
+/// One username directory for Uplink's official relays (GHOST_DIR_VIA, GHOST_DIR_FOR; docs/network/username-directory.md in the
 /// app): the box
 /// holds every username, the other relays pass `claim`, `release`, `name` and `whois` on to it over the link they keep.
 void main() {

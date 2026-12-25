@@ -14,7 +14,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Circle relays, stage 4 (docs/CIRCLE_RELAYS.md, section 5): a circle's Files spaces hold more through the official
+/// Circle relays, stage 4 (docs/network/circle-relays.md, section 5): a circle's Files spaces hold more through the official
 /// relay, which places files' chunks on the circle's relays; and a circle relay keeps a second copy of its circles'
 /// history and of DMs held between their members. The link (stage 3) is played here in memory: every frame goes to
 /// the named relay's [CircleStore] and back as it would over the link, or nowhere for a relay that is down.

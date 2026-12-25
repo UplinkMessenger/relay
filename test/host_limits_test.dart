@@ -1,4 +1,4 @@
-// A circle relay's limits (docs/CIRCLE_RELAYS.md, section 2): the host's disk and bandwidth caps, the month's count in
+// A circle relay's limits (docs/network/circle-relays.md, section 2): the host's disk and bandwidth caps, the month's count in
 // usage.json by room, and the drive's free space. Over a cap, reads and writes wait rather than fail; at the month's
 // cap everything trickles and no new file is taken; within 5% of a full drive nothing new is written. And a relay given
 // no limits is exactly as it was.

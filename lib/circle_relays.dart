@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'sha256.dart';
 
-/// Circle relays, stage 4 (docs/CIRCLE_RELAYS.md, section 5). What an official relay asks of a circle
+/// Circle relays, stage 4 (docs/network/circle-relays.md, section 5). What an official relay asks of a circle
 /// relay over the link, and what the circle relay keeps:
 ///
 /// - **Chunks of Files spaces' files** ([CircleRelayLink.put] and the rest, the "Chunks" contract): an official relay
@@ -88,7 +88,7 @@ abstract class CircleRelayLink {
   Future<ChunkStatus> hold(String relay, String room, String to, int at, List<int> frame);
 }
 
-/// The frames these are on the link (docs/CIRCLE_RELAYS.md, "Chunks"): a request `{"t": "chunk-put", "id": n, ...}`,
+/// The frames these are on the link (docs/network/circle-relays.md, "Chunks"): a request `{"t": "chunk-put", "id": n, ...}`,
 /// answered `{"t": "chunk-ans", "id": n, "a": "ok"|"full"|"gone", "left"?: n, "share"?: n, "over"?: n, "bytes"?:
 /// base64}`. Bytes go as base64.
 class ChunkFrames {

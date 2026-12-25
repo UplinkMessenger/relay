@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// A relay with no address of its own, as one hosted from an app is (lib/federation.dart; docs/OPEN_NETWORK.md,
+/// A relay with no address of its own, as one hosted from an app is (lib/federation.dart; docs/network/open-network.md,
 /// sections 4 and 5): it dials a public relay and stays linked (`via`). Its people's records say
 /// `ghost-relay://<its name>?…&via=<that relay>`; they are reached over the standing link, and another relay reaches
 /// them by sending the public one a `[6]` naming the hosted one. Never further than that.

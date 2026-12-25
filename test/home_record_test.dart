@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:ghost_relay/home_record.dart';
 import 'package:test/test.dart';
 
-/// The home record as the relay checks it (lib/home_record.dart; docs/OPEN_NETWORK.md, section 1), held to the file
+/// The home record as the relay checks it (lib/home_record.dart; docs/network/open-network.md, section 1), held to the file
 /// the app is held to: ../test/home_record_vectors.json, which the app's test/home_record_test.dart writes. The
 /// records in it were signed by the app's own code and by this folder's arithmetic; here nothing of the app's is in
 /// reach, and the relay's reading must come to the same.

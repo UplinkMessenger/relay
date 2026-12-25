@@ -65,7 +65,7 @@ class Files {
   /// What each space holds now, by its id, in bytes.
   Map<String, int> usedBySpace() => {for (final s in _spaces.values) s.id: s.used};
 
-  /// The link to circle relays (circle_relays.dart; docs/CIRCLE_RELAYS.md, sections 5 and 9): where a space is a
+  /// The link to circle relays (circle_relays.dart; docs/network/circle-relays.md, sections 5 and 9): where a space is a
   /// circle's and that circle has relays, the space may hold their shares for the circle besides its own
   /// [FilesConfig.spaceQuota], and each finished file is placed on them in chunks ([_place]) before this relay keeps
   /// it, read back through the link as it is downloaded ([_readPlaced]), and moved off a relay that wants its room back

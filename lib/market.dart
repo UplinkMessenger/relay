@@ -181,7 +181,7 @@ class MarketConfig {
 }
 
 /// The Marketplace: the store of plugins from other developers and its review queue, plain HTTP under `/market`
-/// (docs/marketplace.md; README.md lists the routes).
+/// (docs/plugin-guides/marketplace.md; README.md lists the routes).
 ///
 /// - **What it keeps** (market_store.dart): each submitted package and its screenshots by their SHA-256, each
 ///   submission's state and notes, each plugin's listing and approved versions, developers (by hub id) and whether they
@@ -482,7 +482,7 @@ class Market {
     }
   }
 
-  /// Routes by number ([_routeOf]; the numbers are docs/marketplace.md's). Public, unsigned: 1 `GET /market` (limits
+  /// Routes by number ([_routeOf]; the numbers are docs/plugin-guides/marketplace.md's). Public, unsigned: 1 `GET /market` (limits
   /// and whether it is open), 2 `GET /catalog`, 3 `GET /revoked` (withdrawals and retired keys), 4 `GET /packages/<sha>`,
   /// 6 `GET /shots/<sha>`, 22 `POST /retire`. Signed, from anyone: 7 `POST /report`. Signed, a developer's: 8
   /// `POST /submissions`, 9 `GET /mine`, 10 `GET /submissions/<sid>`, 11 `…/package`, 12 `…/shots/<n>`, 13

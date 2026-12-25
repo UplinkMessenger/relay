@@ -1,4 +1,4 @@
-/// A circle relay's link to the official relays (docs/CIRCLE_RELAYS.md in the app, section 3, "The link"): a relay a
+/// A circle relay's link to the official relays (docs/network/circle-relays.md in the app, section 3, "The link"): a relay a
 /// member hosts for their circles dials the official relays and asks to stay, showing the grants
 /// its circles' owners or admins signed. An official relay keeps the link while one of them is good and drops it when
 /// the last runs out or is withdrawn.
@@ -33,7 +33,7 @@ class CircleGrant {
   /// The longest grant taken, written as JSON: the roster of an admin's grant is most of it.
   static const most = 6 << 10;
 
-  /// [m] read as a grant's shape (docs/CIRCLE_RELAYS.md, "Grant"), or null. Nothing is checked but the shape: the
+  /// [m] read as a grant's shape (docs/network/circle-relays.md, "Grant"), or null. Nothing is checked but the shape: the
   /// signature and the signer's standing are [GrantCheck]'s.
   static CircleGrant? shape(Object? m) {
     if (m is! Map) return null;
@@ -80,7 +80,7 @@ String? shapeOnlyGrants(Map grant, {required String relay, required DateTime now
   return g.room;
 }
 
-/// A withdraw (docs/CIRCLE_RELAYS.md, "Withdraw"): the relay, the circle's room by its hash, and who signed it.
+/// A withdraw (docs/network/circle-relays.md, "Withdraw"): the relay, the circle's room by its hash, and who signed it.
 /// Checked as a grant is, by a [WithdrawCheck]; the room hash where it is good, else null.
 typedef WithdrawCheck = String? Function(Map withdraw, {required String relay});
 

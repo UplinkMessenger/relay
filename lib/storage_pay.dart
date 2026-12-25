@@ -8,7 +8,7 @@ import 'files.dart' show Files;
 import 'p256.dart';
 import 'sha256.dart';
 
-/// Stardust for the drive a circle relay gives its circles (GMFB-158; the app's docs/circle_storage_pay.md). Matt,
+/// Stardust for the drive a circle relay gives its circles (GMFB-158; the app's docs/payments/circle-storage-pay.md). Matt,
 /// 2026-12-12, of who pays: "A: Uplink's pool": the relay that keeps Stardust (the box, where every circle's Files
 /// spaces are) pays out of a daily pool, as relay uptime is paid (rewards.dart).
 ///
@@ -387,7 +387,7 @@ class PlacedChunk {
   final List<String> relays;
 }
 
-/// Who a circle relay's keeper is, in their own words (docs/circle_storage_pay.md, "Who is paid"):
+/// Who a circle relay's keeper is, in their own words (docs/payments/circle-storage-pay.md, "Who is paid"):
 ///
 ///     {"t":"relay-keeper","v":1,"relay":"<relay name>","at":…,"by":"<keeper hub id>","key":"<their key, hex>","sig":…}
 ///

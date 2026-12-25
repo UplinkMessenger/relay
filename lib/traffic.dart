@@ -7,7 +7,7 @@ import 'dart:math';
 import 'host_limits.dart';
 import 'windows_drive.dart';
 
-/// A circle relay's traffic and disk limits, as the hub, its doors, Files and hops see them (docs/CIRCLE_RELAYS.md,
+/// A circle relay's traffic and disk limits, as the hub, its doors, Files and hops see them (docs/network/circle-relays.md,
 /// section 2). Made only for a relay its host gave limits ([HostLimits]); every part of the relay takes a null one and
 /// is then exactly as it was, so the official relays (bin/relay.dart) never make one.
 ///
@@ -194,7 +194,7 @@ class Traffic {
     }
   }
 
-  // --- shares of the disk (docs/CIRCLE_RELAYS.md, section 9) ------------------------------------------------------
+  // --- shares of the disk (docs/network/circle-relays.md, section 9) ------------------------------------------------------
 
   Map<String, String> _shareOf = const {};
   Set<String> _circles = const {};

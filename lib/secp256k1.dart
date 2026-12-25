@@ -12,7 +12,7 @@ import 'sha256.dart';
 /// digest (EIP-712's) with a nonce made from the key and the digest (RFC 6979), as Ethereum's wallets and libraries do,
 /// so the same key and digest always give the same signature. Dart's BigInt is not constant-time: a key signed with
 /// here can leak through timing to whoever shares the machine. It is meant for the testnet, and for a signer kept on a
-/// machine of its own; on the main network the bridge's key belongs in a KMS or HSM (docs/stardust_token.md in the app).
+/// machine of its own; on the main network the bridge's key belongs in a KMS or HSM (docs/payments/stardust-token.md in the app).
 class Secp256k1 {
   /// The curve y² = x³ + 7: the field's prime [p], the group's order [n], and the base point.
   static final BigInt p = BigInt.parse('fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f', radix: 16);

@@ -12,7 +12,7 @@ dart compile exe bin/relay.dart -o ghost-relay # one file to run on a server
 
 Use the `dart` that comes with Flutter (`$(dirname $(which flutter))/dart`) where another is first on the path.
 
-**Running your own** (GMFB-25): [../docs/SELF_HOSTING.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/SELF_HOSTING.md). A Dockerfile here, and in
+**Running your own** (GMFB-25): [../docs/network/self-hosting.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network/self-hosting.md). A Dockerfile here, and in
 `deploy/` a Compose file with Caddy, a systemd unit, Caddy and nginx configs, a coturn config, and `relay.env.example`
 listing every variable the relay reads (none is required). A relay is an island unless its keeper switches on talking
 to other relays (`GHOST_FED`, "Other relays" below): then two people whose apps use different relays can be friends.
@@ -74,7 +74,7 @@ deliveries, delivery failures and quota refusals. Failure logs omit feedback con
 The same program also serves **the hub** at any address ending `/hub`: where two people's apps find each other
 through this server (Matt, 2026-11-14: "for right now we can use our servers to negotiate calls through the app").
 It is `lib/hub.dart`, with its own signature checking in `lib/p256.dart`, and is described with the rest of the
-app's routes in [../docs/network.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network.md). Behind a web server it needs one more line beside the
+app's routes in [../docs/network/routes.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network/routes.md). Behind a web server it needs one more line beside the
 relay's: in Caddy, `handle /hub { reverse_proxy 127.0.0.1:8787 }`. What it holds for people who are away is in
 memory: at most 96 MB of packets (each counted with 256 bytes for what holding it costs), and 20,000 connections. On disk it keeps the relay's own key and the home records
 people gave it where it talks to other relays (`relay-key.json`, `homes.json`: "Other relays", below), and the names
@@ -161,7 +161,7 @@ an app that dialled a name not listed is refused, and doesn't fall back to v1. A
 long as it is listed: whoever held it next could take a v2 sign-in made for it. Taking the names away again (or an env
 file that leaves them out: the deploy's `--env` replaces the box's whole environment) turns the hold off, not the keys.
 
-**A relay hosted from the app** (the app's `lib/relay_host`; [../docs/OPEN_NETWORK.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/OPEN_NETWORK.md), section
+**A relay hosted from the app** (the app's `lib/relay_host`; [../docs/network/open-network.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network/open-network.md), section
 5) is this same hub run inside the app, which asks four things of it. Each is a setting of `Hub` that does nothing unless
 it is set, and `bin/relay.dart` sets none of them: a relay on a server, satellite.im's, says and does what it did.
 
@@ -201,7 +201,7 @@ not on its account's list (n packets since …)`, and kept in memory, the 1,000 
 is refused for it, and nothing else is written: a later stage may warn the account's devices or refuse. A name with no
 account here, or whose account lists no hub names (all signed in from builds from before them), is not judged.
 
-**Identities that moved to new keys** (stage 2 of the app's `docs/COMPROMISE_RECOVERY.md`; `lib/move.dart`,
+**Identities that moved to new keys** (stage 2 of the app's `docs/security/compromise-recovery.md`; `lib/move.dart`,
 `lib/moves.dart`). Someone who thinks a device was copied starts over with a new identity, and the old one signs that it
 moved (a move statement, the new key countersigning; held to `test/vectors/move_v1.json`, which the app writes). The
 relay keeps the first valid move for each old id in `moves.json`, for good, and from then on:
@@ -243,7 +243,7 @@ relay keeps the first valid move for each old id in `moves.json`, for good, and 
 Relays that pass sealed packets to each other, so two people whose apps use different relays can be friends and talk
 (Matt, 2026-11-22: "I'd like the relays to be able to talk to each other"). It is `lib/federation.dart`, with the home
 record in `lib/home_record.dart` and the rules for dialling out in `lib/fed_dial.dart`; the plan it follows is
-[../docs/OPEN_NETWORK.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/OPEN_NETWORK.md), section 4 (the code differs where it is safer: what the review of
+[../docs/network/open-network.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network/open-network.md), section 4 (the code differs where it is safer: what the review of
 2026-11-22 asked for). **Off unless `GHOST_FED` is set, and off it does nothing at all**: no key is made, no record
 kept or answered (`home` and `home?` are answered as a relay from before answers them), no `relay` in the hello, and a
 relay's hello is a bad hello (4400), as it always was.
@@ -591,7 +591,7 @@ waited in memory, it is the new start.
 
 ## Stardust (`/reward`, `/rewards`, `/stardust`)
 
-Stardust is the app's points, kept by the relay that keeps them (`handles.dart`). The app's `docs/stardust_token.md`
+Stardust is the app's points, kept by the relay that keeps them (`handles.dart`). The app's `docs/payments/stardust-token.md`
 has the whole design: why Monad, the two contracts in [UplinkMessenger/contracts](https://github.com/UplinkMessenger/contracts), and every way to game it that
 was thought of. On this side, each part off unless its setting is on (`deploy/relay.env.example` names them all):
 
@@ -664,7 +664,7 @@ Plugins from other developers and their review (Matt, 2026-11-20: "I would like 
 submit their own plugins to our plugin marketplace and I'd like to be able to verify them for the store through a
 review process"): `lib/market.dart`, with the checks of a pack it shares with the app in `lib/market_pack.dart` and
 what it keeps in `lib/market_store.dart`. Plain HTTP under `/market`, which `tool/release/deploy-site.mjs --caddy` passes on
-with Files' and feedback's routes. [../docs/marketplace.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/marketplace.md) is the maintainers' note.
+with Files' and feedback's routes. [../docs/plugin-guides/marketplace.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/plugin-guides/marketplace.md) is the maintainers' note.
 
 **What it keeps**, in `<data>/market` (`/var/lib/ghost-relay/market` on the box): `state.json` (plugins, submissions,
 developers, reports, withdrawals and retired keys), saved after each change, with `state.json.bak` the copy before
@@ -748,4 +748,4 @@ on Matt's word.
 
 Elsewhere: listen on 127.0.0.1 and let the web server that holds the certificate pass the site to it (every path:
 `/hub`, `/relay/*`, `/files`, `/word`, `/link`, `/market`), with WebSockets and a 10 MiB body allowed. It needs no
-other setup; [../docs/SELF_HOSTING.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/SELF_HOSTING.md) has the samples.
+other setup; [../docs/network/self-hosting.md](https://github.com/UplinkMessenger/Uplink/blob/main/docs/network/self-hosting.md) has the samples.

@@ -5,7 +5,7 @@ import 'p256.dart';
 import 'sha256.dart';
 
 /// A move statement as the relay reads it: an identity saying it is retired in favour of a new one (the app's
-/// docs/COMPROMISE_RECOVERY.md, section 2). Someone who thinks a device of theirs was copied makes new words and a new
+/// docs/security/compromise-recovery.md, section 2). Someone who thinks a device of theirs was copied makes new words and a new
 /// identity, and the old identity signs that it moved, the new one countersigning, so neither half alone is a move:
 ///
 ///     {"v":1, "o": old name, "ok": old key (33 bytes, base64), "n": new name, "nk": new key,

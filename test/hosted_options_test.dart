@@ -11,7 +11,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// What a relay hosted from the app asks of the hub (the app's lib/relay_host; docs/OPEN_NETWORK.md, section 5), each an
+/// What a relay hosted from the app asks of the hub (the app's lib/relay_host; docs/network/open-network.md, section 5), each an
 /// option that does nothing unless it is set, so a relay on a server, gogho.st's, says and does exactly what it did:
 ///
 /// - a pass phrase people must give to use it ([Hub.passKeyOf], [Hub.passProof]), salted with the relay's own, with the

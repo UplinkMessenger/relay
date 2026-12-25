@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Public relays (lib/public_relays.dart; docs/CIRCLE_RELAYS.md in the app, section 8): standing given by what the
+/// Public relays (lib/public_relays.dart; docs/network/circle-relays.md in the app, section 8): standing given by what the
 /// official relay watched, caps by network range, standing taken back when something given is lost, where copies go,
 /// placing again after a loss, and a public relay that never sees a person's address.
 

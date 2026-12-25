@@ -5,7 +5,7 @@ import 'dart:math';
 import 'kept_whole.dart';
 import 'sha256.dart';
 
-/// Stardust for bringing people to Uplink. The design is the app's docs/stardust_token.md.
+/// Stardust for bringing people to Uplink. The design is the app's docs/payments/stardust-token.md.
 ///
 /// Nothing is paid for a sign-up: anyone can make a sign-up. It is paid for a person who goes on using Uplink with
 /// people other than the one who invited them, in two milestones:

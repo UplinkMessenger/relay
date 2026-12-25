@@ -15,7 +15,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Starting over with new keys, the relay's part (stage 2 of the app's docs/COMPROMISE_RECOVERY.md): an identity that
+/// Starting over with new keys, the relay's part (stage 2 of the app's docs/security/compromise-recovery.md): an identity that
 /// moved is refused and its connections closed, packets to it are not kept and their
 /// senders told, its username, claimed day, names before, linked handles and number go to the new id at once, souls and
 /// what was bought once the day's window closes uncontested; a contest freezes the username; "This wasn't me" from a

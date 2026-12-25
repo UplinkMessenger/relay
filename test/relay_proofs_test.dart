@@ -13,7 +13,7 @@ import 'package:ghost_relay/sha256.dart';
 import 'package:ghost_relay/stardust_v2.dart' show StardustSend;
 import 'package:test/test.dart';
 
-/// Relay proofs (relay_proofs.dart; the app's docs/relay_proofs.md): what is hashed and signed is the contract's
+/// Relay proofs (relay_proofs.dart; the app's docs/payments/relay-proofs.md): what is hashed and signed is the contract's
 /// (UplinkMessenger/contracts test/RelayProofs.t.sol holds it to the same vector), a watcher's day holds or is refused
 /// whole, and rewards pay only relays a quorum of watchers saw up.
 

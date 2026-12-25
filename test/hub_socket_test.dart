@@ -121,7 +121,7 @@ class _Install {
 }
 
 void main() {
-  // The app's docs/OPEN_NETWORK.md, section 3: what the relay kept for someone goes with a restart, and an app that knows
+  // The app's docs/network/open-network.md, section 3: what the relay kept for someone goes with a restart, and an app that knows
   // when the relay started knows what went with it is no fault of the relay's.
   test('a sign-in says the hub\'s time now and when it started, the same at every sign-in until it starts again', () async {
     var t = DateTime.utc(2026, 11, 23, 9);
@@ -230,7 +230,7 @@ void main() {
     expect(await _Install().attach(hub), {'ok': true, 'held': 0});
   });
 
-  // The app's docs/OPEN_NETWORK.md, section 2: "the relay's hub says which to use as an app signs in (`"helpers"`, from
+  // The app's docs/network/open-network.md, section 2: "the relay's hub says which to use as an app signs in (`"helpers"`, from
   // `GHOST_LINK_HELPERS`), as it hands out the call relay".
   test('the link helpers the relay was given are said to each app as it signs in; with none, nothing is said of them', () async {
     final hub = Hub(helpers: ['https://link.example', ' https://two.example/x ', 'http://not-https.example', 'wss://nor.this.example', 'https://', 'https://${'h' * 200}.example', 'https://three.example', 'https://four.example', 'https://five.example']);

@@ -12,7 +12,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// A circle relay's link to the official relays (lib/circle_link.dart, lib/federation.dart; docs/CIRCLE_RELAYS.md in
+/// A circle relay's link to the official relays (lib/circle_link.dart, lib/federation.dart; docs/network/circle-relays.md in
 /// the app, section 3): a relay with no address shows its circles' grants as it dials, and an official relay with
 /// circles on keeps it linked while one is good, drops it when the last runs out or is withdrawn, and links so many
 /// for one circle and in all.

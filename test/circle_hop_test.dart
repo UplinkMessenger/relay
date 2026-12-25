@@ -11,7 +11,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Hops that reach a circle relay with no address (lib/hop_link.dart, lib/hop.dart; docs/CIRCLE_RELAYS.md in the app,
+/// Hops that reach a circle relay with no address (lib/hop_link.dart, lib/hop.dart; docs/network/circle-relays.md in the app,
 /// section 4): an app opens `/hop?relay=<name>` at an official relay, which carries it over the link the circle relay
 /// keeps with it; the host opens no port. A circle relay carries hops on to another circle relay of the same circles
 /// through the official relay. Neither end sees the other's address, and the hop is never told the circle.

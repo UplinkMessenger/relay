@@ -3,7 +3,7 @@ import 'dart:math' show min;
 
 import 'sha256.dart';
 
-/// A circle relay's limits (docs/CIRCLE_RELAYS.md, "Contracts between the stages", Limits): what its host chose in
+/// A circle relay's limits (docs/network/circle-relays.md, "Contracts between the stages", Limits): what its host chose in
 /// the app's wizard, kept as `limits.json` in the relay's folder and read by the relay as it starts. Every limit is a
 /// ceiling the relay never passes. Pure Dart, so the app's screens can read and show it in any build.
 ///
@@ -37,14 +37,14 @@ class HostLimits {
   final String drive;
 
   /// Whether the host lets its circles reach this device directly, seeing its IP address, while Uplink's relays are
-  /// down (docs/CIRCLE_RELAYS.md, `direct`); off unless chosen. Offers carry the device's Direct node id only when on.
+  /// down (docs/network/circle-relays.md, `direct`); off unless chosen. Offers carry the device's Direct node id only when on.
   final bool directWhenDown;
 
-  /// Whether the host shares the relay with everyone on Uplink besides its circles (docs/CIRCLE_RELAYS.md, section 8,
+  /// Whether the host shares the relay with everyone on Uplink besides its circles (docs/network/circle-relays.md, section 8,
   /// stage 7); off unless chosen.
   final bool public;
 
-  /// How [disk] is divided (docs/CIRCLE_RELAYS.md, section 9): a weight for "Everyone on Uplink" ([publicShare]) and for
+  /// How [disk] is divided (docs/network/circle-relays.md, section 9): a weight for "Everyone on Uplink" ([publicShare]) and for
   /// each circle that accepted it, by its room hash; one missing counts 1, so evenly by default. Each share is a
   /// ceiling for what its circle (or the public) keeps, lent to the others while it isn't used.
   final Map<String, int> shares;

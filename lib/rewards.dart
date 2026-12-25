@@ -33,7 +33,7 @@ import 'sha256.dart';
 ///   list (names of relays and their hosts only, never their keepers).
 ///
 /// **Made harder to farm** (the app's
-/// docs/stardust_token.md):
+/// docs/payments/stardust-token.md):
 ///
 /// - **Proved, not said.** Each look asks `/reward?c=<a fresh number>`, and a relay from this one on answers with its
 ///   federation key's signature over that number, its name and its keeper ([RewardCard.words]); the name must be that
@@ -59,7 +59,7 @@ import 'sha256.dart';
 /// - **The network is where the answer came from**: the address the look at `/reward` connected to, not a name the
 ///   keeper's own DNS gives. A relay whose network can't be found counts on one network with every other such relay.
 ///
-/// **Seen by several, on the chain** (GMFB-160, relay_proofs.dart; the app's docs/relay_proofs.md). With [seenOf] set
+/// **Seen by several, on the chain** (GMFB-160, relay_proofs.dart; the app's docs/payments/relay-proofs.md). With [seenOf] set
 /// (`GHOST_PROOFS=1`), a day is not paid when it ends: it waits until the watchers (the official relays, each looking
 /// at every claimed relay with its own key) have signed what they saw, and a relay fewer than the contract's quorum of
 /// them saw up earns nothing, whatever this relay counted. Then [onClosed] is told what each claimed relay was paid,

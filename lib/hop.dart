@@ -14,7 +14,7 @@
 /// [Peek.isPublic]) and the connection is made to the address looked at: a hop is never a way into this relay's own
 /// network, nor a general proxy for the internet.
 ///
-/// **To a circle relay** (docs/CIRCLE_RELAYS.md in the app, section 4). A WebSocket at `/hop?relay=<relay name>`: the
+/// **To a circle relay** (docs/network/circle-relays.md in the app, section 4). A WebSocket at `/hop?relay=<relay name>`: the
 /// same, to the hub of a circle relay that has no address, over the link it keeps with this relay ([toRelay],
 /// hop_link.dart). The circle relay sees this relay in place of the device, and the device never learns where the
 /// circle relay is; this relay never learns which circle it is for.
@@ -65,7 +65,7 @@ class Hop {
   final HopLookup _lookup;
   final DateTime Function() _now;
 
-  /// Two hops, for someone who asked for them (`/hop?to=<host>&hops=2`; docs/CIRCLE_RELAYS.md in the app, section 8):
+  /// Two hops, for someone who asked for them (`/hop?to=<host>&hops=2`; docs/network/circle-relays.md in the app, section 8):
   /// carries [ws] on to [host] through a public relay and the official relay at [host] (federation.dart,
   /// [Federation.secondHopVia]), the public relay seeing neither this device's address nor where it goes in the end.
   /// True where it was carried; false where no public relay could be had now. Set where stage 3's hops over links are

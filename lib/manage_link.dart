@@ -1,4 +1,4 @@
-/// Managing a relay from another device, over the official relays (docs/CIRCLE_RELAYS.md in the app, section 9 and the
+/// Managing a relay from another device, over the official relays (docs/network/circle-relays.md in the app, section 9 and the
 /// contract "Managing from another device"). The relay is on a
 /// home server with nothing open, so the paired device's requests come over the link the relay keeps with an official
 /// relay: the device's app gives the official relay `{"dir":"relay-manage","relay":"<name>","m":<request>}`, which it

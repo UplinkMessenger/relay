@@ -6,7 +6,7 @@ import 'package:ghost_relay/relay_proofs.dart';
 import 'package:ghost_relay/stardust_bridge.dart' show RpcChain;
 import 'package:ghost_relay/stardust_v2.dart' show RpcChainV2;
 
-/// Checks one day of relay rewards against what is on Monad (lib/relay_proofs.dart; the app's docs/relay_proofs.md).
+/// Checks one day of relay rewards against what is on Monad (lib/relay_proofs.dart; the app's docs/payments/relay-proofs.md).
 /// Anyone can run it: it needs no key, reads only public answers, and sends nothing.
 ///
 ///     dart run tool/proofs_check.dart 2026-12-14 [--from https://deepspaceshipping.co] [--rpc https://testnet-rpc.monad.xyz]

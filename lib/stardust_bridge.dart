@@ -12,7 +12,7 @@ import 'p256.dart';
 import 'secp256k1.dart';
 import 'sha256.dart';
 
-/// Stardust to the chain and back. The design is the app's docs/stardust_token.md. Its contracts are in
+/// Stardust to the chain and back. The design is the app's docs/payments/stardust-token.md. Its contracts are in
 /// UplinkMessenger/contracts: an ERC-20 (`Stardust`) and the bridge that mints it (`StardustBridge`), on Monad.
 ///
 /// The app's Stardust stays here, in handles.dart, as it always has: earned and spent without a chain. This is only the

@@ -1,5 +1,5 @@
 {
-  "about": "Home records as the app and the relay must both read them (docs/OPEN_NETWORK.md, section 1). Written by test/home_record_test.dart (UPDATE_HOME_VECTORS=1); read by it and by relay/test/home_record_test.dart.",
+  "about": "Home records as the app and the relay must both read them (docs/network/open-network.md, section 1). Written by test/net/home_record_test.dart (UPDATE_HOME_VECTORS=1); read by it and by relay/test/home_record_test.dart.",
   "now": 1795348800000,
   "bytes": [
     {

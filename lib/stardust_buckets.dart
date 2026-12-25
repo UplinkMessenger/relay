@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-/// Which of a person's Stardust may leave their account. The design is the app's docs/stardust_token.md.
+/// Which of a person's Stardust may leave their account. The design is the app's docs/payments/stardust-token.md.
 ///
 /// handles.dart keeps each person's total, as it always has. This keeps how much of that total is:
 ///

@@ -16,7 +16,7 @@ import 'stardust_v2.dart';
 import 'texts.dart';
 
 /// The handles people linked: where someone who has the app says "this Discord, Telegram, X, Bluesky, Mastodon or
-/// GitHub account is mine", and where someone else who asked to be told hears that they joined (docs/me.md in the app).
+/// GitHub account is mine", and where someone else who asked to be told hears that they joined (docs/app/me.md in the app).
 ///
 /// It is the first thing on this server that is about who someone is, so it is opt-in at every step, and it keeps
 /// as little as it can:
@@ -805,7 +805,7 @@ class Handles {
   /// How many times over the admin's password is hashed, so each guess at a stolen hash costs that much.
   static const adminRounds = 100000;
 
-  /// The hash kept for [pass] with [salt] (tool/admin-password.mjs makes one the same way).
+  /// The hash kept for [pass] with [salt] (tool/release/admin-password.mjs makes one the same way).
   static String adminHashOf(String salt, String pass) {
     var h = sha256(utf8.encode('ghost-admin v1|$salt|$pass'));
     for (var i = 1; i < adminRounds; i++) {
@@ -1779,7 +1779,7 @@ class Handles {
           tell({'dir': 'claim', 'name': tidyName(name), 'ok': true, 'k': k});
           _welcome(id);
         case 'release':
-          // A claimant of a contested move giving up its claim to the old id's username (docs/COMPROMISE_RECOVERY.md in
+          // A claimant of a contested move giving up its claim to the old id's username (docs/security/compromise-recovery.md in
           // the app, section 3): the other claimant has it from now on, or nobody where there is none (moves.dart).
           final m = moves;
           if (m != null && m.claims(id)) {
@@ -2251,7 +2251,7 @@ class Handles {
         if (e.wasnt != null) 'wasnt': true,
       };
 
-  // --- moving to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md, section 4) -----------------------------
+  // --- moving to new keys (moves.dart; the app's docs/security/compromise-recovery.md, section 4) -----------------------------
 
   /// Moves who [from] is here to [to], whose public key is [toKey] (base64): its username, keeping the day it was first
   /// claimed and the names it held before, its linked handles and verified number, its listing, its watch list and

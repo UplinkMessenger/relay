@@ -6,7 +6,7 @@ import 'dart:typed_data';
 
 import 'sha256.dart';
 
-/// Public relays (docs/CIRCLE_RELAYS.md in the app, section 8).
+/// Public relays (docs/network/circle-relays.md in the app, section 8).
 ///
 /// A relay hosted from someone's app may share its disk with everyone on Uplink. Nobody's app ever connects to it:
 /// apps stay on the official relays, and an official relay hands a public relay work over the link the public relay
@@ -298,7 +298,7 @@ class Holder {
 }
 
 /// Where the copies of a chunk of [size] bytes go, from [candidates]: [copies] in all with the holders it is on
-/// already ([kept]), those and [exclude] left out. The rules (docs/CIRCLE_RELAYS.md, section 8):
+/// already ([kept]), those and [exclude] left out. The rules (docs/network/circle-relays.md, section 8):
 ///
 /// - At least one copy is never on a public relay: a public relay never holds the only copy of anything, and both
 ///   copies are never on public relays where a circle relay or an official relay can hold one. Where no circle relay

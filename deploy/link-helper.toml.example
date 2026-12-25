@@ -1,4 +1,4 @@
-# A link helper for Uplink's direct links (docs/SELF_HOSTING.md, "A link helper for direct links"): the
+# A link helper for Uplink's direct links (docs/network/self-hosting.md, "A link helper for direct links"): the
 # settings of iroh's relay server, `iroh-relay` 1.5.0, which tool/build/build-link.sh builds. It is not the Uplink
 # relay: it helps two devices find each other across networks, and carries their sealed traffic where no straight
 # path can be made. It sees which devices link, from which addresses and how much they send; never who they are or
@@ -48,7 +48,7 @@ quic_bind_addr = "0.0.0.0:7842"
 # The certificate is someone else's to renew (the web server's): read from these two files, and read again once a
 # day, so a renewed copy put in their place is taken up without a restart. PEM, the key as Caddy or certbot writes
 # it. ("Manual" reads them once, at the start. "LetsEncrypt" has the helper get a certificate of its own, which it
-# can only do on a name whose port 443 is its own: docs/SELF_HOSTING.md.)
+# can only do on a name whose port 443 is its own: docs/network/self-hosting.md.)
 cert_mode = "Reloading"
 manual_cert_path = "/etc/ghost-link/certs/relay.example.com.crt"
 manual_key_path = "/etc/ghost-link/certs/relay.example.com.key"

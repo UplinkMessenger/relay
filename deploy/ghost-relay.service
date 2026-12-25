@@ -1,4 +1,4 @@
-# Uplink relay as a systemd service (docs/SELF_HOSTING.md).
+# Uplink relay as a systemd service (docs/network/self-hosting.md).
 #
 #   cd messaging/relay && dart compile exe bin/relay.dart -o ghost-relay   # on the server, or with
 #                                                                          #   --target-os linux --target-arch x64

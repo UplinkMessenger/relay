@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// The hello between two relays (lib/federation.dart; docs/OPEN_NETWORK.md, section 4): both prove their keys, and
+/// The hello between two relays (lib/federation.dart; docs/network/open-network.md, section 4): both prove their keys, and
 /// every way a link is refused. One side is a real relay; the other is played by hand, so it can say what a relay
 /// that keeps the rules never would.
 void main() {

@@ -30,7 +30,7 @@ import 'sha256.dart';
 ///   the password: `acct-find` gives the blob's Argon2id settings and salt, the install makes the key and from it a
 ///   proof (HKDF), and `acct-get` carries the proof, whose SHA-256 the account keeps (`pwv`). So nobody can take the
 ///   blob away and try passwords against it; guesses come here, a few an hour for each account.
-/// - **Approved by a device** (`approval`, GHOST_ACCT_APPROVAL=1; the app's docs/DEVICE_APPROVAL.md): a password alone
+/// - **Approved by a device** (`approval`, GHOST_ACCT_APPROVAL=1; the app's docs/security/device-approval.md): a password alone
 ///   no longer joins an account. Without a texted code, the blob is handed over only once a device already signed in
 ///   has approved the asking identity (`acct-ask` told to the account's connections, `acct-answer` signed with the
 ///   identity's key, `acct-go` told to the asker). The recovery words need no approval.
@@ -69,7 +69,7 @@ class Accounts {
   /// What this answers.
   static const dirs = {'acct-put', 'acct-find', 'acct-text', 'acct-get', 'acct-answer', 'acct-seed', 'acct-devices', 'acct-hello', 'acct-leave', 'acct-delete', 'acct-move', 'acct-wasnt'};
 
-  // --- accounts that moved to new keys (the app's docs/COMPROMISE_RECOVERY.md, section 4) ------------------------------
+  // --- accounts that moved to new keys (the app's docs/security/compromise-recovery.md, section 4) ------------------------------
 
   /// Tombstones, by the old address: an account that moved (`acct-move`) keeps only {a: its address, to: the new one,
   /// id: its old identity, day, move: the statement}, and, for the window alone ([Moves.window], `until`), its devices'
@@ -436,7 +436,7 @@ class Accounts {
   /// `connection|address` -> when a right code was checked for it ([passedFor]).
   final Map<String, DateTime> _passed = {};
 
-  // --- a sign-in waiting for a device to approve it (the app's docs/DEVICE_APPROVAL.md) ---------------------------------
+  // --- a sign-in waiting for a device to approve it (the app's docs/security/device-approval.md) ---------------------------------
 
   /// How long a sign-in waits for an answer, and how many may wait on one account at once.
   static const askFor = Duration(minutes: 10);
@@ -1270,7 +1270,7 @@ class Accounts {
           }
           tell({'dir': 'acct-leave', 'a': address, 'gone': gone, 'moved': ?tombOf(address)});
         case 'acct-move':
-          // The account moving with its identity (docs/COMPROMISE_RECOVERY.md in the app, sections 2 and 4): a body naming
+          // The account moving with its identity (docs/security/compromise-recovery.md in the app, sections 2 and 4): a body naming
           // both addresses (`a` the old, `to` the new) and carrying the move statement (`move`), signed by the old account
           // key (`sig`) and the new one (`sig2`), both EIP-191 over the same body. The old account keeps only a
           // tombstone; both its blobs and its device list go. Answered {a, ok, moved: tombstone}.
@@ -1324,7 +1324,7 @@ class Accounts {
           _say('${address.substring(0, 8)} moved to ${to.substring(0, 8)}');
           tell({'dir': 'acct-move', 'a': address, 'ok': true, 'moved': _tombSaid(tomb)});
         case 'acct-wasnt':
-          // "This wasn't me" (docs/COMPROMISE_RECOVERY.md in the app, section 3): within the window after the account's
+          // "This wasn't me" (docs/security/compromise-recovery.md in the app, section 3): within the window after the account's
           // identity moved, another device on its list says so, signed by the account key, naming its own device number
           // (`d`), from a connection whose hello's device is that device's listed hub name where the list has one. The
           // move is contested from then on. Answered {a, ok, o}.

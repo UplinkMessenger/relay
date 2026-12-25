@@ -8,7 +8,7 @@ import 'package:test/test.dart';
 
 import 'fed_support.dart';
 
-/// Relays that talk to each other (lib/federation.dart; docs/OPEN_NETWORK.md, section 4): real hubs with real
+/// Relays that talk to each other (lib/federation.dart; docs/network/open-network.md, section 4): real hubs with real
 /// federation, linked through memory (fed_support.dart), under a clock that only a test moves.
 void main() {
   late FakeNet net;

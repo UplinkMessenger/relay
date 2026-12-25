@@ -158,7 +158,7 @@ class FedConfig {
         roomHome = url;
       }
     }
-    // Circle relays (docs/CIRCLE_RELAYS.md in the app, section 3): GHOST_FED_CIRCLES=on lets a relay with no address
+    // Circle relays (docs/network/circle-relays.md in the app, section 3): GHOST_FED_CIRCLES=on lets a relay with no address
     // stay while it shows a good grant from one of its circles, so many for one circle and in all. Off unless set.
     final circlesSaid = said('GHOST_FED_CIRCLES').toLowerCase();
     if (circlesSaid.isNotEmpty && circlesSaid != 'on' && circlesSaid != 'off') problems.add('GHOST_FED_CIRCLES is on or off: read as off');
@@ -235,7 +235,7 @@ class FedConfig {
   /// them is passed over.
   final List<String> keep;
 
-  /// One username directory for Uplink's official relays (docs/USERNAME_DIRECTORY.md in the app). [dirVia]
+  /// One username directory for Uplink's official relays (docs/network/username-directory.md in the app). [dirVia]
   /// (`GHOST_DIR_VIA`), a hub's address: the relay that holds this one's usernames; `claim`, `release`, `name` and
   /// `whois` are passed on to it over the link this one keeps with it, and its answers passed back. [dirFor]
   /// (`GHOST_DIR_FOR`): the relays whose people's usernames this one holds, by their hubs' addresses; only these may
@@ -280,7 +280,7 @@ abstract class FedEnd {
   void gone();
 }
 
-/// Relays that talk to each other (docs/OPEN_NETWORK.md, section 4): two people whose apps use different relays can
+/// Relays that talk to each other (docs/network/open-network.md, section 4): two people whose apps use different relays can
 /// be friends and talk, each through their
 /// own relay, and the relays pass their sealed packets to each other.
 ///
@@ -941,7 +941,7 @@ class Federation {
   /// Whether the relay named [relay] may stay linked to this one, its people reached and their packets passed on.
   bool _mayStand(String relay) => ((config.standingOpen || config.standing.contains(relay)) || _circleStanding(relay)) && _mayLink(relay: relay);
 
-  // --- circle relays (docs/CIRCLE_RELAYS.md in the app, section 3) ---------------------------------------------------
+  // --- circle relays (docs/network/circle-relays.md in the app, section 3) ---------------------------------------------------
 
   /// On an official relay: the circle relays that showed a good grant, by name, with when the last of them runs out,
   /// so what is for their people waits while one is away; and the grants withdrawn, as `relay room`, until the grant
@@ -1208,7 +1208,7 @@ class Federation {
     return out;
   }
 
-  // --- public relays (public_relays.dart; docs/CIRCLE_RELAYS.md in the app, section 8) ------------------------------
+  // --- public relays (public_relays.dart; docs/network/circle-relays.md in the app, section 8) ------------------------------
 
   /// The most a text frame on a public relay's link may be: a chunk of a Files space (1 MB) in base64, and its frame.
   static const publicFrameMost = 2 << 20;
@@ -1226,7 +1226,7 @@ class Federation {
   /// On a relay sharing with everyone: what it keeps for them (bin/relay.dart makes it, in `public/` in its folder).
   PublicStore? publicStore;
 
-  /// On a circle relay: its circles' Files chunks (stage 4; docs/CIRCLE_RELAYS.md in the app, section 5), each circle's
+  /// On a circle relay: its circles' Files chunks (stage 4; docs/network/circle-relays.md in the app, section 5), each circle's
   /// within its share of the disk (bin/relay.dart or the app makes it). A chunk frame from an official relay finds
   /// `full` where there is none.
   CircleStore? circleStore;
@@ -1663,7 +1663,7 @@ class Federation {
   String _takeRecord(Object? json, {required String from, bool byOwner = false, int? perHour, String place = ''}) {
     if (json is! Map) return 'shape';
     final a = json['a'], n = json['n'], s = json['s'];
-    // A move (`m`, the app's docs/COMPROMISE_RECOVERY.md, section 2): not part of what the record signs, it checks
+    // A move (`m`, the app's docs/security/compromise-recovery.md, section 2): not part of what the record signs, it checks
     // itself, and is the old identity's, whatever becomes of the record it came with.
     final m = json['m'];
     if (m is Map && a is String && m['o'] == a) _takeMove(m, from: from, perHour: perHour, place: place);
@@ -2478,7 +2478,7 @@ class Federation {
     _tell(link, {'fed': 'home', 'rec': {...rec.toJson(), 'm': ?_moveGiven(a)}});
   }
 
-  // --- identities that moved to new keys (moves.dart; the app's docs/COMPROMISE_RECOVERY.md, sections 4 and 9) -------
+  // --- identities that moved to new keys (moves.dart; the app's docs/security/compromise-recovery.md, sections 4 and 9) -------
 
   /// How far back the moves said to a relay as it links reach: one down longer than this learns of an older one the
   /// first time anything passes for the old id (its record carries the move, and a packet to it is refused `retired`).

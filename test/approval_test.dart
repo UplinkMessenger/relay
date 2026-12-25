@@ -14,7 +14,7 @@ import 'package:test/test.dart';
 import 'accounts_test.dart' show FakeTexts, Who, pwBlob, right;
 
 /// A sign-in by password approved by a device already signed in (accounts.dart, `approval`; the app's
-/// docs/DEVICE_APPROVAL.md; Matt, 2026-12-11: "Device approval", after the extension's audit found that one password,
+/// docs/security/device-approval.md; Matt, 2026-12-11: "Device approval", after the extension's audit found that one password,
 /// guessed or known, joined an account with no number as a new device). The blob is handed over only after a texted
 /// code, as before, or once a connection under the account's identity has signed an approval naming the asking
 /// identity.

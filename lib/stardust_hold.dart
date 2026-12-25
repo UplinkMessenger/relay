@@ -1,4 +1,4 @@
-/// Tips on messages and paid first messages (GMFB-161; the app's docs/tips_and_pay_to_dm.md), on Stardust v2.
+/// Tips on messages and paid first messages (GMFB-161; the app's docs/payments/tips-and-pay-to-dm.md), on Stardust v2.
 ///
 /// Matt's choices, 2026-12-12: the relay holds a stranger's Stardust until it is answered ("Relay now"), back to them
 /// after 7 days unanswered ("Refund after 7 days"), and Uplink takes 5% like CirclePass ("5% fee like CirclePass").
@@ -314,7 +314,7 @@ class StardustHold implements StardustKinds, HoldWatch {
         if (p['state'] == 'sending' && p['raw'] == null) {
           p['state'] = 'stuck';
           droppedExpiredState = true;
-          _log('stardust hold: payout ${p['key']} was left half sent: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
+          _log('stardust hold: payout ${p['key']} was left half sent: look at it by hand (docs/payments/tips-and-pay-to-dm.md, "A payout left for a person")');
         }
         _payouts[k] = p;
         _indexPayout(k, p);
@@ -513,7 +513,7 @@ class StardustHold implements StardustKinds, HoldWatch {
     final res = _store.writeRecoveryLine(line);
     if (res.saved) {
       if (_pendingRecoveryLines.isEmpty) _recoveryFailed = false;
-      _log('stardust hold: emergency recovery record written ($desc) to ${res.targets.join(', ')}; reconcile offline (docs/tips_and_pay_to_dm.md)');
+      _log('stardust hold: emergency recovery record written ($desc) to ${res.targets.join(', ')}; reconcile offline (docs/payments/tips-and-pay-to-dm.md)');
       // Only in the system's temporary folder: under the shipped unit (PrivateTmp=true) that is wiped when the relay
       // stops, so it is not kept and the operator is told to copy it out first (PR #2003's review).
       final tmp = _store.tempFallbackDir;
@@ -899,7 +899,7 @@ class StardustHold implements StardustKinds, HoldWatch {
 
   void _stuck(Map<String, Object?> p, String why) {
     p['state'] = 'stuck';
-    _log('stardust hold: payout ${p['key']} (tx ${p['tx']}, nonce ${p['nonce']}) $why: look at it by hand (docs/tips_and_pay_to_dm.md, "A payout left for a person")');
+    _log('stardust hold: payout ${p['key']} (tx ${p['tx']}, nonce ${p['nonce']}) $why: look at it by hand (docs/payments/tips-and-pay-to-dm.md, "A payout left for a person")');
   }
 
   /// A person's word on payouts left for them, as files in the data folder, each a payout's key a line, taken once:
