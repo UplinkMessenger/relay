@@ -5,7 +5,8 @@ const coreFormat = 'ghost-plugin/4';
 enum CoreFeature {
   vault('Vault', '0.14.5'),
   drop('Drop', '0.14.6'),
-  sharelocation('Share Location', '0.14.6');
+  sharelocation('Share Location', '0.14.6'),
+  torrents('Torrents', '0.17.2');
 
   const CoreFeature(this.title, this.minimum);
   final String title;
@@ -21,6 +22,7 @@ enum CoreFeature {
     if (feature == null ||
         pack['format'] != coreFormat ||
         pack['name'] != feature.title ||
+        (feature == torrents && pack['developer'] != 'matt') ||
         pack['minApp'] != feature.minimum ||
         rules is! Map ||
         rules.length != 1 ||

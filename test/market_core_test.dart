@@ -1,4 +1,4 @@
-// The relay accepts a plugin for Vault, Drop or Share Location only in its exact form. It also holds
+// The relay accepts a plugin for Vault, Drop, Share Location or Torrents only in its exact form. It also holds
 // services/relay/lib/market_core.dart to the same text as packages/uplink_plugin_kit/lib/core_feature.dart: edit both.
 import 'dart:convert';
 import 'dart:io';
@@ -14,13 +14,13 @@ Map<String, Object?> declaration(String id) => (jsonDecode(billsPack) as Map).ca
   ..['developer'] = 'matt'
   ..['version'] = '1.0.0'
   ..['format'] = coreFormat
-  ..['minApp'] = id == 'vault' ? '0.14.5' : '0.14.6'
-  ..['name'] = {'vault': 'Vault', 'drop': 'Drop', 'sharelocation': 'Share Location'}[id]
+  ..['minApp'] = id == 'vault' ? '0.14.5' : id == 'torrents' ? '0.17.2' : '0.14.6'
+  ..['name'] = {'vault': 'Vault', 'drop': 'Drop', 'sharelocation': 'Share Location', 'torrents': 'Torrents'}[id]
   ..['permissions'] = ['core.$id']
   ..['rules'] = {'core': id};
 
 void main() {
-  for (final id in ['drop', 'sharelocation']) {
+  for (final id in ['drop', 'sharelocation', 'torrents']) {
     test('only the exact $id core permission passes review', () {
       final pack = declaration(id);
       expect(checkPackTop(pack).top!.permissions, ['core.$id']);
@@ -32,6 +32,7 @@ void main() {
           'rules': {'core': id, 'action': 'read'},
         },
         {'name': 'Vault'},
+        if (id == 'torrents') {'developer': 'another'},
         {'links': []},
         {'minApp': '0.14.5'},
         {'format': 'ghost-plugin/1'},
