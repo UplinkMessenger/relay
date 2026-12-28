@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: UplinkMessenger/plugin-kit
-          ref: 48f41bfb006043afadf1eb1184b28c8eee3b9d3e
+          ref: 3c82d565c739132941e976824c47c999fef22140
           path: packages/uplink_plugin_kit
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
