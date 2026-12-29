@@ -6,9 +6,13 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'kept_whole.dart';
+import 'username_holds.dart';
+import 'username_portal.dart';
+import 'tagged_names.dart';
 import 'kept_log.dart' show KeptLog;
 import 'moves.dart';
 import 'names_chain.dart';
+import 'premium_names.dart';
 import 'sha256.dart';
 import 'stardust_locks.dart';
 import 'stardust_buckets.dart';
@@ -183,6 +187,26 @@ class Handles {
   /// Usernames as records on the chain (names_chain.dart), where this relay keeps the one directory and
   /// `GHOST_NAMES_CHAIN_CONTRACT` is set; null keeps them here alone.
   NamesChain? namesChain;
+
+  /// Read-only finalized collectible bindings. No badge request makes a chain call.
+  PremiumNames? premiumNames;
+
+  Map<String, List<String>> _premiumFor(String asker, String? key, List<String> ids, List<String> names) {
+    final index = premiumNames;
+    if (index == null || _readFailed || _tagged.broken || ids.isEmpty || names.isEmpty ||
+        _tagFrozen(asker) || !TaggedNames.validProof(asker, key)) return const {};
+    final requested = ids.toSet();
+    final premium = <String, List<String>>{};
+    for (final name in names.toSet()) {
+      final hash = nameKey(name);
+      final holder = index.holder(hash);
+      if (holder == null || !requested.contains(holder) || _tagFrozen(holder) || !_freeBase(name)) continue;
+      final legacy = _names[hash]?['id'];
+      if (legacy != null && legacy != holder) continue;
+      (premium[holder] ??= []).add(hash);
+    }
+    return premium;
+  }
 
   /// Why a name [id] holds as [k] can't be let go here without its holder's release signature, or null: where the chain
   /// gives it to [id] (the chain wins, so this relay must not give out a name the chain still gives), the signature in
@@ -1236,6 +1260,149 @@ class Handles {
     return null;
   }
 
+  late final _portal = UsernamePortal(_now);
+
+  /// No cookies, bearer tokens or browser-provided account IDs. The domain and
+  /// message format are built independently on each side. No wallet needs to
+  /// connect to the site to use the signed-in Uplink path.
+  Map<String, Object?> usernameRequest(String route, String place, Map data) {
+    const invalid = {'ok': false, 'err': 'invalid'};
+    if (!config.collectibles) return {'ok': false, 'err': 'disabled'};
+    if (route == 'lookup') return collectible(null, place, data['name'], 'lookup');
+    if (!_holds.allow('proof/$place', _now().millisecondsSinceEpoch, 60)) return {'ok': false, 'err': 'limit'};
+    if (route == 'challenge') {
+      final action = data['action'], wallet = data['wallet'];
+      if (action is! String || wallet is! String) return invalid;
+      final lookup = collectible(null, place, data['name'], 'lookup');
+      if (lookup['ok'] != true) return lookup;
+      final status = lookup['status'];
+      if (status != 'available' && status != 'busy') return {'ok': false, 'err': 'unavailable'};
+      final proof = _portal.issue(lookup['name'] as String, wallet, action);
+      if (proof == null) return invalid;
+      return {'ok': true, 'nonce': proof.nonce, 'deadline': proof.deadline};
+    }
+    if (route == 'confirm') {
+      final nonce = data['nonce'], signature = data['signature'];
+      if (nonce is! String || signature is! String) return invalid;
+      final proof = _portal.verify(nonce, signature);
+      if (proof == null) return {'ok': false, 'err': 'signature'};
+      // A wallet is never a hub identity, even if the bytes happen to match.
+      return collectible('wallet:${proof.wallet}', place, proof.name, proof.action);
+    }
+    return invalid;
+  }
+
+  late final _holds = UsernameHolds(dataDir);
+
+  bool get _bareClosed => config.registrationStart != null &&
+      _now().millisecondsSinceEpoch >= config.registrationStart!;
+
+  /// The public portal gets only availability. A proved connection supplies
+  /// the identity for an in-app lookup, reservation or cancellation.
+  Map<String, Object?> collectible(String? id, String place, Object? typed, Object? op) {
+    final name = typed is String && typed.length <= 128 ? tidyName(typed) : '';
+    final now = _now().millisecondsSinceEpoch;
+    Map<String, Object?> answer(String? status, {String? error, int? expires}) => {
+      'dir': 'collectible', 'op': op is String ? op : '', 'name': name, 'ok': error == null,
+      'status': ?status, 'err': ?error, 'expires': ?expires,
+    };
+    Map<String, Object?> fail(String code) => answer(null, error: code);
+    if (!config.collectibles) return fail('disabled');
+    if (_readFailed || _holds.broken || config.registrationStart != null && _tagged.broken) return fail('down');
+    if (op != 'lookup' && op != 'reserve' && op != 'cancel') return fail('invalid');
+    if (id == null && op != 'lookup') return fail('invalid');
+    if (!_holds.allow(id == null ? 'web/$place' : 'account/$id', now, lookupsAnHour)) return fail('limit');
+    if (reserved.contains(name) || _protectedBases.contains(name)) {
+      return op == 'lookup' ? answer('protected') : fail('unavailable');
+    }
+    if (!goodName(name)) return fail('invalid');
+    if (!fitName(name)) return op == 'lookup' ? answer('protected') : fail('unavailable');
+    final key = nameKey(name);
+    if (op == 'cancel' && !_holds.cancel(key, id!)) return fail('unavailable');
+    final holder = _names[key]?['id'];
+    if (holder != null && holder != id || holder == null && (namesChain?.knownOn(key) ?? false)) {
+      return op == 'reserve' ? fail('unavailable') : answer('taken');
+    }
+    final start = config.registrationStart;
+    if (start != null && op != 'cancel') {
+      if (start <= 0 || now < start || !config.taggedNames) return fail('disabled');
+      // No new bare claims after activation. A tagged spelling, even the first
+      // one assigned for a base, confers no preference over that base.
+      if (holder == null && now - start < const Duration(days: 90).inMilliseconds) {
+        return op == 'lookup' ? answer('priority') : fail('priority');
+      }
+    }
+    if (op == 'reserve') {
+      final error = _holds.reserve(key, id!, place, now);
+      if (error != null) return fail(error);
+    }
+    final hold = _holds.at(key, now);
+    if (hold != null) return hold.id == id ? answer('held', expires: hold.expires) : answer('busy');
+    return answer(holder != null ? 'owned' : 'available');
+  }
+
+  // The free tagged directory has no path into _names, _nameOf, admin, marketplace
+  // publisher checks or on-chain ownership. The same base can belong to many people.
+  late final _tagged = TaggedNames(dataDir, _random);
+  late final _protectedBases = {'matt', ...config.adminNames.map(tidyName), ...config.trustedNames.map(tidyName)};
+
+  bool _freeBase(String name) => goodName(name) && fitName(name) && !_protectedBases.contains(name);
+
+  Iterable<({String name, String id, String key})> _legacyTags() sync* {
+    for (final e in _names.entries) {
+      final name = _shown[e.key], id = e.value['id'], key = e.value['key'];
+      // Old hash-only records stay on the old path. The holder can supply the
+      // spelling with a tagged claim. Never guess it or trust mismatched text.
+      if (name == null || id == null || key == null || _nameOf[id] != e.key ||
+          name != tidyName(name) || nameKey(name) != e.key || !_freeBase(name)) continue;
+      yield (name: name, id: id, key: key);
+    }
+  }
+
+  bool _tagFrozen(String id) => moves?.retired(id) == true || moves?.claims(id) == true;
+
+  Map<String, Object?> _taggedAnswer(String id, String? key, String place, Object? typed, Object? operation) {
+    final op = operation is String && operation.length <= 12 ? operation : '';
+    Map<String, Object?> fail(String code) => {'dir': 'tagged', 'op': op, 'ok': false, 'err': code};
+    Map<String, Object?> ok(String name, [TaggedHolder? found]) => {
+      'dir': 'tagged', 'op': op, 'ok': true, 'name': name,
+      if (found != null) ...{'id': found.id, 'key': found.key},
+    };
+    if (!config.taggedNames) return fail('disabled');
+    if (_readFailed || _tagged.broken) return fail('down');
+    if (!TaggedNames.validProof(id, key)) return fail('invalid');
+    if (_tagFrozen(id)) return fail('frozen');
+    final mine = _tagged.mine(id);
+    if (op == 'mine') {
+      if (typed != null && typed != '') return fail('invalid');
+      if (mine == null) return fail('none');
+      return _freeBase(TaggedNames.baseOf(mine)!) ? ok(mine) : fail('unavailable');
+    }
+    if (typed is! String || typed.length > 128) return fail('invalid');
+    final name = tidyName(typed);
+    if (op == 'lookup') {
+      final base = TaggedNames.baseOf(name);
+      if (base == null) return fail('invalid');
+      if (!mayLookUp(id)) return fail('limit');
+      if (!_freeBase(base)) return fail('unavailable');
+      final found = _tagged.lookup(name);
+      if (found == null) return fail('none');
+      if (_tagFrozen(found.id)) return fail('frozen');
+      return ok(name, found);
+    }
+    if (op != 'claim' || TaggedNames.baseOf('$name#0001') == null) return fail('invalid');
+    if (!_freeBase(name)) return fail('unavailable');
+    if (mine != null) return TaggedNames.baseOf(mine) == name ? ok(mine) : fail('conflict');
+    if (place.isNotEmpty && !place.endsWith('|') && !_holds.allow('tagged/$place', _now().millisecondsSinceEpoch, 12)) return fail('limit');
+    final assigned = _tagged.claim(name, id, key!);
+    return assigned == null ? fail(_tagged.broken ? 'down' : 'unavailable') : ok(assigned);
+  }
+
+  /// Only the satellite's tag cleanup is forwarded. Linked handles and the
+  /// ordinary forget response stay on the originating relay.
+  bool forgetTagged(String id, String? key) =>
+      TaggedNames.validProof(id, key) && !_tagFrozen(id) && _tagged.forget(id);
+
   int get names => _names.length;
 
   /// The hash a username is kept and looked up by: the same in the app (lib/me/profile.dart).
@@ -1325,6 +1492,7 @@ class Handles {
   /// Reads handles.json, makes the profile codes' secret where there is none, and builds the lookups that are worked
   /// out from what is kept ([_account], [_watchers], [_nameOf]).
   void load() {
+    _holds.load(_now().millisecondsSinceEpoch);
     final file = _file;
     try {
       if (file != null && file.existsSync()) {
@@ -1448,6 +1616,8 @@ class Handles {
       final id = e.value['id'];
       if (id != null) _nameOf[id] = e.key;
     }
+    _tagged.load();
+    if (config.taggedNames && !_readFailed) _tagged.migrate(_legacyTags());
   }
 
   /// The key verified numbers' hashes are kept under ([PhoneKey]); null with no data folder, or where it can't be had.
@@ -1561,6 +1731,7 @@ class Handles {
   /// Forgets sign-ins that were started and never finished, and codes by text that have run out.
   void sweep() {
     final now = _now();
+    _holds.sweep(now.millisecondsSinceEpoch);
     final cutoff = now.subtract(stateLife);
     _asked.removeWhere((_, a) => a.at.isBefore(cutoff));
     // The files as they were before the phone key, past their fortnight: looked for once an hour.
@@ -1741,6 +1912,11 @@ class Handles {
           final why = await nc.write(id, NamesChain.claimOp, k, base64Decode(key), deadline, sig);
           if (why != null) return no(why);
           tell({'dir': 'name-chain', 'op': 'claim', 'ok': true, 'state': 'waiting'});
+        case 'tagged':
+          tell(_taggedAnswer(id, givenKey ?? _keys[id], place, said['name'], said['op']));
+        case 'collectible':
+          if ((_keys[id] ?? givenKey) == null) return err('Connect again, then try.');
+          tell(collectible(id, place, said['name'], said['op']));
         case 'claim':
           // Takes a username for this install, giving up the one it had; refused as taken where another holds it.
           final name = said['name'];
@@ -1752,7 +1928,8 @@ class Handles {
           if (key == null) return err('Connect again, then try.');
           final k = nameKey(name);
           final held = _names[k];
-          if (held != null && held['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
+          if (_bareClosed && held?['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
+          if (_holds.blocks(k, id, _now().millisecondsSinceEpoch) || held != null && held['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
           final before = _nameOf[id];
           if (before != null && before != k) {
             final why = await _chainRelease(id, before, key, said['chain']);
@@ -1761,7 +1938,8 @@ class Handles {
             // claims of one free name both went through, and the one written over kept a hold that later deleted the
             // name from whoever claimed it next: audit of 2026-12-11, M16).
             final now = _names[k];
-            if (now != null && now['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
+            if (_bareClosed && now?['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
+            if (_holds.blocks(k, id, _now().millisecondsSinceEpoch) || now != null && now['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
             // The name given up goes only where it is still this install's.
             if (_names[before]?['id'] == id) _names.remove(before);
           }
@@ -1839,8 +2017,12 @@ class Handles {
           asked.add(now);
           final ids = [for (final x in (said['ids'] is List ? said['ids'] as List : const []).take(badgesAtOnce)) if (x is String && x.length <= 128) x];
           final names = [for (final x in (said['names'] is List ? said['names'] as List : const []).take(badgesAtOnce)) if (x is String && goodName(x)) tidyName(x)];
+          final premium = _premiumFor(id, givenKey ?? _keys[id], ids, names);
+          final badgeId = said['badgeId'];
           tell({
             'dir': 'badges',
+            if (badgeId is int && badgeId > 0) 'badgeId': badgeId,
+            if (premium.isNotEmpty) 'premium': premium,
             'ids': [for (final x in ids) if (phoneKeyOf(x) != null) x],
             'names': [for (final n in names) if (_names[nameKey(n)] case final found? when found['id'] is String && phoneKeyOf(found['id'] as String) != null) n],
             // The special badges the admin gave (souls are each person's own and not told to others).
@@ -2096,6 +2278,9 @@ class Handles {
           tell({'dir': 'watching', 'n': mine.length});
           if (here.isNotEmpty) tell({'dir': 'joined', 'list': here, 'already': true});
         case 'forget':
+          if (_tagged.broken || _tagged.mine(id) != null && !forgetTagged(id, givenKey ?? _keys[id])) {
+            return err('Tagged names are temporarily unavailable.');
+          }
           // Everything about this install, gone: its links, its listing, its watch list, what waited for it.
           for (final link in (_links.remove(id) ?? const <String, Map<String, String>>{}).values) {
             if (_account[link['a']] == id) _account.remove(link['a']);
@@ -2260,6 +2445,7 @@ class Handles {
   /// the person's name is the one they had.
   void moveIdentity(String from, String to, String toKey) {
     if (from == to) return;
+    _tagged.move(from, to, toKey);
     final k = _nameOf.remove(from);
     if (k != null) {
       final theirs = _nameOf[to];
@@ -2312,6 +2498,7 @@ class Handles {
 
   /// The username [old] holds, given up: a contested move whose claimants all gave it up, so it is no one's.
   void releaseFrozen(String old) {
+    _tagged.forget(old);
     final k = _nameOf.remove(old);
     if (k == null) return;
     _remember(old, k);
@@ -2757,7 +2944,12 @@ class HandlesConfig {
     this.adminUser = '',
     this.adminHash = '',
     this.adminNames = const ['matt'],
+    this.collectibles = false,
+    this.registrationStart,
     this.giftPacks = const ['alpha'],
+    this.taggedNames = false,
+    this.taggedVia = false,
+    this.trustedNames = const [],
   });
 
   factory HandlesConfig.fromEnvironment(Map<String, String> env) => HandlesConfig(
@@ -2781,7 +2973,13 @@ class HandlesConfig {
         textsADay: int.tryParse(env['GHOST_TEXTS_A_DAY'] ?? '') ?? 200,
         adminUser: env['GHOST_ADMIN_USER'] ?? '',
         adminHash: env['GHOST_ADMIN_HASH'] ?? '',
+        registrationStart: env.containsKey('GHOST_COLLECTIBLE_START_MS')
+            ? int.tryParse(env['GHOST_COLLECTIBLE_START_MS']!.trim()) ?? -1 : null,
+        collectibles: env['GHOST_USERNAME_HOLDS'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isEmpty,
         adminNames: [for (final n in (env['GHOST_ADMIN_NAMES'] ?? 'matt').split(',')) if (n.trim().isNotEmpty) n.trim()],
+        taggedNames: env['GHOST_TAGGED_NAMES'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isEmpty,
+        taggedVia: env['GHOST_TAGGED_NAMES'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isNotEmpty,
+        trustedNames: [for (final n in (env['GHOST_TRUSTED_NAMES'] ?? '').split(',')) if (n.trim().isNotEmpty) n.trim()],
         giftPacks: [for (final p in (env['GHOST_GIFT_PACKS'] ?? 'alpha').split(',')) if (RegExp(r'^[a-z0-9-]{1,32}$').hasMatch(p.trim())) p.trim()],
       );
 
@@ -2790,11 +2988,22 @@ class HandlesConfig {
   /// environment) stops giving it to anyone new and takes it from nobody.
   final List<String> giftPacks;
 
+  /// Only the authoritative directory may allocate free tags. Trusted publisher
+  /// names are reserved here without conferring any publishing privileges.
+  final bool taggedNames;
+  final bool taggedVia;
+  final List<String> trustedNames;
+
   /// The admin page's sign-in: the username, and the password as `salt:hash` (Handles.adminHashOf). Either empty and
   /// nobody can sign in. Only an install holding one of [adminNames] may try ("only my matt account").
   final String adminUser;
   final String adminHash;
   final List<String> adminNames;
+  final bool collectibles;
+
+  /// Unix milliseconds when permanent registration is activated. A missing
+  /// value keeps the isolated testnet checkout. A bad or future date fails closed.
+  final int? registrationStart;
 
   /// Where this server is reached from outside: what a sign-in comes back to.
   final String publicUrl;

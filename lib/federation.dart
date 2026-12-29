@@ -3280,7 +3280,7 @@ class Federation {
   // --- the one username directory (FedConfig.dirVia, FedConfig.dirFor) --------------------------------------------
 
   /// The username messages passed on to the one directory.
-  static const dirMessages = {'claim', 'release', 'name', 'whois'};
+  static const dirMessages = {'claim', 'release', 'name', 'whois', 'collectible', 'tagged'};
 
   /// How long a holder the directory named is remembered here, to answer `whois` with while it can't be reached.
   static const dirRemembered = Duration(hours: 1);
@@ -3342,7 +3342,10 @@ class Federation {
 
   /// Whether what an app said goes to the one directory: this relay's usernames are held there, and it is one of
   /// [dirMessages] (a `whois` with `at` asks a relay by name, as before: [takes]).
-  bool passes(Map said) => on && config.dirVia.isNotEmpty && !_isSelfUrl(config.dirVia) && dirMessages.contains(said['dir']) && !(said['dir'] == 'whois' && said['at'] is String);
+  bool passes(Map said) => _dirAway &&
+      (said['dir'] == 'tagged' || said['dir'] == 'forget'
+          ? _handles?.config.taggedVia == true : dirMessages.contains(said['dir'])) &&
+      !(said['dir'] == 'whois' && said['at'] is String);
 
   /// Passes [said], from the install [asker] signed in here, on to the one directory, with the key it proved here
   /// ([key]) and its home record where this relay holds one, and tells it the answer. While the directory can't be
@@ -3351,7 +3354,9 @@ class Federation {
   void passDir(String asker, Map said, void Function(Map<String, Object?>) tell, {String? key, String place = ''}) {
     final dir = said['dir'] as String;
     final name = said['name'];
-    final tidy = name is String && Handles.goodName(name) ? Handles.tidyName(name) : null;
+    final tidy = dir == 'tagged'
+        ? (name is String && name.length <= 128 ? Handles.tidyName(name) : null)
+        : name is String && Handles.goodName(name) ? Handles.tidyName(name) : null;
     void down() {
       if (dir == 'whois') {
         final seen = tidy == null ? null : _dirSeen[tidy];
@@ -3374,6 +3379,10 @@ class Federation {
       'dir': dir,
       'from': asker,
       'name': ?tidy,
+      if (dir == 'collectible' || dir == 'tagged') ...{
+        'op': said['op'],
+        if (place.isNotEmpty) 'place': hexOf(sha256(utf8.encode(place))),
+      },
       'key': ?key,
       'home': ?homes.of(asker)?.toJson(),
     };
@@ -3381,6 +3390,11 @@ class Federation {
       final ans = m['ans'];
       if (ans is! Map) return down();
       final out = Map<String, Object?>.from(ans);
+      if (dir == 'forget') {
+        final local = _handles;
+        if (out['dir'] != 'forgotten' || local == null) return down();
+        return unawaited(local.said(asker, {'dir': 'forget'}, tell, key, place));
+      }
       if (out['dir'] == 'whois' && out['id'] is String && out['key'] is String) {
         // Their record, where the directory gave one that is theirs: kept here too, so a packet to them can be routed.
         final rec = out['home'];
@@ -3411,7 +3425,7 @@ class Federation {
   void _dirFromRelay(_Link link, int q, Map said) {
     void answer(Map<String, Object?> m) => _tell(link, {'fed': 'dir', 'q': q, 'ans': m});
     final dir = said['dir'], from = said['from'];
-    if (dir is! String || !dirMessages.contains(dir)) return;
+    if (dir is! String || !dirMessages.contains(dir) && dir != 'forget') return;
     final h = _handles;
     if (h == null || link.url == null || !config.dirFor.contains(link.url)) {
       return answer({'dir': 'err', 'about': dir, 'err': 'This relay keeps no usernames for yours.'});
@@ -3428,8 +3442,26 @@ class Federation {
     }
     final rec = said['home'];
     if (rec is Map && rec['a'] == from) _takeRecord(rec, from: 'relay:u:${link.url}', perHour: checksAnHour * 10);
-    if ((dir == 'claim' || dir == 'release') && homes.of(from) != null && !_speaksFor(link, from)) {
+    // For owner-only tag operations a forwarded public key alone cannot
+    // substitute for the signed home record connecting it to this satellite.
+    final needsHome = dir == 'forget' || dir == 'tagged' && said['op'] != 'lookup';
+    final checkHome = dir == 'claim' || dir == 'release' || dir == 'collectible' || dir == 'tagged';
+    if ((needsHome || checkHome && homes.of(from) != null) && !_speaksFor(link, from)) {
       return answer({'dir': 'err', 'about': dir, 'err': 'Your relay does not speak for you here. Connect again, then try.'});
+    }
+    if (dir == 'forget') {
+      if (!h.forgetTagged(from, proved)) return answer({'dir': 'err', 'about': dir, 'err': 'unavailable'});
+      return answer({'dir': 'forgotten'});
+    }
+    if (dir == 'collectible' || dir == 'tagged') {
+      if (proved == null) return answer({'dir': 'err', 'about': dir, 'err': 'bad'});
+      final place = said['place'];
+      final suffix = place is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(place) ? place : '';
+      if (dir == 'tagged') {
+        final request = <String, Object?>{'dir': dir, 'name': ?said['name'], 'op': said['op']};
+        return unawaited(h.said(from, request, answer, proved, '${link.url}|$suffix'));
+      }
+      return answer(h.collectible(from, '${link.url}|$suffix', said['name'], said['op']));
     }
     final asked = <String, Object?>{'dir': dir, 'name': ?said['name']};
     unawaited(h.said(from, asked, (m) => answer(dir == 'whois' ? withHome(m) : m), dir == 'claim' ? proved : null));

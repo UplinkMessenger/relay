@@ -27,6 +27,7 @@ import 'package:ghost_relay/invite_words.dart';
 import 'package:ghost_relay/market.dart';
 import 'package:ghost_relay/moves.dart';
 import 'package:ghost_relay/names_chain.dart';
+import 'package:ghost_relay/premium_names.dart';
 import 'package:ghost_relay/chain_pass.dart';
 import 'package:ghost_relay/hop.dart';
 import 'package:ghost_relay/hop_link.dart';
@@ -517,6 +518,19 @@ Future<void> _main(List<String> args) async {
       )..start();
     }
   }
+  // A read-only projection of finalized bindings. No payer or issuer key is needed.
+  final premium = PremiumDeployment.from(env);
+  if (premium != null) {
+    handles.premiumNames = PremiumNames(premium, dataDir: data, onAvailability: (ready) {
+      if (ready) {
+        stdout.writeln('relay: premium username checks current');
+      } else {
+        stderr.writeln('relay: premium usernames hidden until the pinned registry and finalized RPCs agree');
+      }
+    });
+  } else if ((env['GHOST_COLLECTIBLE_CONTRACT'] ?? '').isNotEmpty) {
+    stderr.writeln('relay: premium username checks disabled. Check both deployment addresses, first block and RPC hosts.');
+  }
   final namesConfig = NamesChainConfig.from(env, v2Config);
   if (v2 != null && namesConfig == null && (env['GHOST_NAMES_CHAIN_CONTRACT'] ?? '').trim().isNotEmpty) {
     stderr.writeln('relay: usernames stay off the chain: the contract isn\'t an address, or its registrar\'s key (GHOST_NAMES_REGISTRAR_KEY_FILE) is missing or does another job');
@@ -537,6 +551,7 @@ Future<void> _main(List<String> args) async {
   void bucketsOn() {
     // Numbers verified before referrals (or invite rewards) were on are seen: each was a person's already. Only here is
     // handles.json read; seen before it, none were (found as referrals went live, 2026-12-08).
+    handles.premiumNames?.start();
     referrals?.seen(handles.phoneKeys);
     inviteRewards?.seen(handles.phoneKeys);
     if (namesChain != null) {
@@ -581,6 +596,7 @@ Future<void> _main(List<String> args) async {
       await (stopping ??= () async {
         proofWatcher?.stop();
         proofKeeper?.stop();
+        handles.premiumNames?.stop();
         await relay.stop();
       }());
       exit(0);

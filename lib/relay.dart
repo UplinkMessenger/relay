@@ -18,6 +18,7 @@ import 'hop.dart';
 import 'pass_on.dart' show passHeader;
 import 'peek.dart';
 import 'usage_pass.dart';
+import 'username_portal.dart';
 import 'sha256.dart';
 import 'souls_send.dart';
 import 'vpn_authority.dart';
@@ -335,6 +336,32 @@ class Relay {
     }
     // The hub is its own thing with its own way in (hub.dart): `/hub`, behind whatever the web server puts before it.
     if (upgrade && name == 'hub' && hub != null) return hub!.accept(request);
+    // Keep searched names out of URLs and access logs. Wallet actions use
+    // one-time proofs. Uplink approval uses the established hub identity.
+    if (!upgrade && segments.length == 2 && segments[0] == 'usernames' &&
+        const {'lookup', 'challenge', 'confirm'}.contains(segments[1])) {
+      if (request.method != 'POST') return _answerOnly(request, HttpStatus.methodNotAllowed);
+      final origin = request.headers.value('origin');
+      if (origin != null && origin != UsernamePortal.origin) return _answerOnly(request, HttpStatus.forbidden);
+      final from = Hub.placeOf(Hub.clientOf(request.connectionInfo?.remoteAddress, request.headers['x-forwarded-for']?.last));
+      Map? data;
+      try {
+        data = await UsernamePortal.read(request).timeout(const Duration(seconds: 5));
+      } on TimeoutException {
+        return _answerOnly(request, HttpStatus.requestTimeout);
+      }
+      if (data == null) return _answerOnly(request, HttpStatus.badRequest);
+      final result = hub?.handles?.usernameRequest(segments[1], from, data);
+      request.response
+        ..statusCode = result?['ok'] == true ? 200 : switch (result?['err']) {
+          'limit' => 429, 'invalid' => 400, 'signature' => 403, 'unavailable' || 'conflict' => 409, _ => 503,
+        }
+        ..headers.contentType = ContentType.json
+        ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+        ..write(jsonEncode(result ?? {'ok': false, 'err': 'disabled'}));
+      await request.response.close();
+      return;
+    }
     // Signing in with a network to link its handle (handles.dart): a browser's pages, under /link/.
     if (!upgrade && segments.isNotEmpty && segments.first == 'link' && hub?.handles != null) {
       if (await hub!.handles!.http(request)) return;

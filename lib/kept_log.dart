@@ -561,7 +561,13 @@ class KeptLog {
 
   /// Writes what waits now, on this thread: for stopping, when nothing comes after.
   /// Returns true when all pending changes were confirmed on disk.
-  bool flushNow({required int standing, Map<String, Object?> Function()? all}) {
+  /// [compact] replaces the file with [all] so removed values cannot remain
+  /// in old log entries. Ordinary writes retain the incremental append path.
+  bool flushNow({required int standing, Map<String, Object?> Function()? all, bool compact = false}) {
+    if (compact) {
+      if (all == null) throw ArgumentError.notNull('all');
+      _requireRewrite();
+    }
     _epoch++;
     _standing = standing;
     _setSnapshotProvider(all);

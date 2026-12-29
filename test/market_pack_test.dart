@@ -83,6 +83,24 @@ void main() {
     (visual['permissions'] as List).removeLast();
     expect(issues(visual), contains(('bad_effect', 'rules.effects')));
   });
+  test('a portable username tool uses the existing Marketplace envelope', () {
+    final search = pack(drop: ['settings', 'links'], changes: {
+      'format': sdkFormat,
+      'permissions': ['ui.tool', 'usernames.open'],
+      'rules': {
+        'tool': {
+          'slots': ['list.header'],
+          'inputs': {'name': 'Username'},
+          'lines': {'Search for': [['read', 'name']]},
+          'usernames': {'input': 'name'},
+        },
+      },
+    });
+    expect(issues(search), isEmpty);
+    expect(checkPackTop(search).top!.permissions, ['ui.tool', 'usernames.open']);
+    expect(issues({...search, 'format': packFormat}), contains(('bad_permission', 'permissions[1]')));
+  });
+
   test('SDK envelopes carry future modules and capabilities without a relay release', () {
     final future = pack(changes: {
       'format': sdkFormat,

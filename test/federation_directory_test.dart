@@ -15,7 +15,7 @@ void main() {
 
   Future<void> make() async {
     net = FakeNet();
-    box = TestRelay(net, 'box.test', seed: 1, keep: [boxUrl, satUrl], dirFor: [satUrl]);
+    box = TestRelay(net, 'box.test', seed: 1, keep: [boxUrl, satUrl], dirFor: [satUrl], collectibles: true);
     sat = TestRelay(net, 'sat.test', seed: 2, keep: [boxUrl, satUrl], dirVia: boxUrl);
     await net.pass(const Duration(seconds: 1));
     await net.settle();
@@ -40,6 +40,19 @@ void main() {
     expect(c.problems.where((p) => p.startsWith('GHOST_DIR_FOR')), hasLength(1));
     final none = FedConfig.fromEnvironment({});
     expect([none.dirVia, none.dirFor], ['', isEmpty]);
+  });
+
+  test('a hold from a satellite blocks a regular claim on the box until cancelled', () async {
+    await make();
+    final maya = Install(), sam = Install();
+    await maya.signIn(sat);
+    await maya.giveHome(sat);
+    await sam.signIn(box);
+    final hold = {'dir': 'collectible', 'op': 'reserve', 'name': 'Maya'};
+    expect(await ask(maya, hold), containsPair('status', 'held'));
+    expect(await ask(sam, {'dir': 'claim', 'name': 'maya'}), containsPair('err', 'taken'));
+    expect(await ask(maya, {...hold, 'op': 'cancel'}), containsPair('status', 'available'));
+    expect(await ask(sam, {'dir': 'claim', 'name': 'maya'}), containsPair('ok', true));
   });
 
   test('a username claimed on a relay that passes them on is held on the box, one name for both', () async {

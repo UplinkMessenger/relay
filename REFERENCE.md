@@ -395,6 +395,10 @@ for all of it.
 | `GHOST_FED_KEEP` | none | Relays this one stays linked to all the time: hosts or hubs' addresses, commas between. Each is dialled as the relay starts and whenever its link is down, never closed for being idle, and pinged; `GET /mesh` says, as JSON anyone may read, this relay's name and address and each kept relay's address, name, whether the link is up and the last ping in milliseconds |
 | `GHOST_DIR_VIA` | none | Where another relay holds this one's usernames (Uplink's official relays share one directory): its host or hub's address. `claim`, `release`, `name` and `whois` are passed on to it over the link kept with it (name it in `GHOST_FED_KEEP` too) and its answers passed back; while it can't be reached, a `whois` asked in the last hour is answered from memory and nothing is claimed here |
 | `GHOST_DIR_FOR` | none | On the relay that holds them: the relays whose people's usernames it holds, hosts or hubs' addresses, commas between. Only these may pass usernames on, and only for someone whose home record, where one is known, names the relay passing it |
+| `GHOST_USERNAME_HOLDS` | `0` | Enables 10-minute checkout holds on the authoritative directory. A hold never conveys ownership. Keep `username-holds.json` with directory data. |
+| `GHOST_COLLECTIBLE_START_MS` | unset | Unix milliseconds when the 90-day registration priority window begins. Before the configured instant reservations remain closed. At activation the relay freezes new bare claims. Enable the tagged directory first. No automatic release of occupied names occurs at expiry. |
+| `GHOST_TAGGED_NAMES` | `0` | Set to `1` on the directory and participating satellites to enable free usernames such as `maya#0123`. Only the directory allocates suffixes. |
+| `GHOST_TRUSTED_NAMES` | none | Comma-separated publisher names protected from tagged claims and collectible reservations, in addition to reserved words, `matt` and `GHOST_ADMIN_NAMES`. This list grants no permissions. |
 | `GHOST_HUB_NAMES` | none | The hosts the hub is reached at, commas between: with them it takes a sign-in bound to the host dialled ("Signing in", above) |
 
 What it adds to what a relay can see: which of its people talk to people on which other relay, and when. Never what.
@@ -403,6 +407,47 @@ hub held (unless `GHOST_HUB_KEEP_HELD=1`: "What it keeps"), and each app says wh
 
 **Not built:** rooms across relays (circles, spaces, calls stay on the relay they were made on), who is here across
 relays, and an account signing in on another relay than the one it was made on.
+
+### Free tagged usernames
+
+Back up the handles and tagged directory together before changing servers. On first activation the directory
+assigns a tag to each eligible legacy username whose original spelling and verified owner key are available.
+A holder whose record contains only a hash can supply the spelling using `claim` below. Legacy bare names and
+their claim dates remain intact. A free tag grants no priority to mint a base and no admin or publisher rights.
+
+On an authenticated hub connection use `{"dir":"tagged","op":"claim","name":"maya"}`. The server assigns a
+suffix from `0001` through `9999`. Repeating the request returns the same name. Use `{"dir":"tagged","op":"mine"}`
+to retrieve it, or `{"dir":"tagged","op":"lookup","name":"maya#0123"}` for an exact lookup. Success includes
+`dir`, `op`, `ok` and `name`. Lookup also includes the holder's `id` and compressed public `key`.
+
+The authoritative relay keeps `tagged-names.log` in its data directory. Signed identity moves carry the tag
+with them and disputed moves temporarily block resolution. Forgetting an identity removes its tag mapping
+and retires the suffix for that base. Keep this file across restarts, including when disabling the feature.
+If the directory reports a damaged file, restore the backup before reopening claims.
+
+### Premium username checkmarks
+
+Checks stay off until an operator configures all four settings from the reviewed Monad deployment.
+The reader only observes the chain and never loads a signing key.
+
+| Setting | Required value |
+| --- | --- |
+| `GHOST_NAMES_CHAIN_CONTRACT` | Existing UplinkNames directory address |
+| `GHOST_COLLECTIBLE_CONTRACT` | Activated UplinkCollectiblesMainnet address |
+| `GHOST_COLLECTIBLE_FROM_BLOCK` | Positive decimal deployment height, including the first possible binding |
+| `GHOST_COLLECTIBLE_RPC` | Comma-separated HTTPS endpoints on at least two independent hosts supporting finalized blocks, logs and EIP-1898 canonical block-hash reads |
+
+The relay checks chain 143, both contract addresses, the registrar relationship, activation and native USDC.
+A shared background reader follows binding, transfer and identity-move events. Each candidate alias needs
+a matching finalized `lookup` result from all nodes. The cached `premium-keys.json` holds the scan position
+and candidate name hashes. A restart rechecks candidates before showing any badge. On a failed poll or a
+finalized block older than 30 seconds, the relay omits premium results.
+
+Send `ids` and `names` together in the existing authenticated `dir:badges` request. A positive integer
+`badgeId` is echoed. The optional `premium` map contains only IDs in that request, each mapped to the
+matching requested bare-name hashes in lowercase hex without `0x`. Opening a profile triggers no chain
+reads. A reservation, unbound token or free tag grants no checkmark. A checkmark conveys no administrator,
+publisher or phone verification rights.
 
 ## What an end says to it
 

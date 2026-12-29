@@ -1,0 +1,105 @@
+import 'dart:io';
+
+import 'kept_whole.dart';
+
+/// Short checkout holds. Only the directory that arbitrates free claims writes
+/// this file. A hold conveys neither ownership nor an authorization to mint.
+class UsernameHolds {
+  UsernameHolds(Directory? directory)
+    : _store = directory == null
+          ? null
+          : KeptWhole(File('${directory.path}/username-holds.json'));
+
+  static const lifetime = Duration(minutes: 10);
+  static const _capacity = 2048;
+  final KeptWhole? _store;
+  final _holds = <String, ({String id, int expires})>{};
+  final _attempts = <String, List<int>>{};
+  bool broken = false;
+
+  void load(int now) {
+    final file = _store?.file;
+    if (file == null || !file.existsSync()) return;
+    try {
+      final entries = KeptWhole.read(file) as Map;
+      if (entries.length > _capacity) throw const FormatException();
+      for (final e in entries.entries) {
+        final entry = e.value as Map;
+        final expires = entry['expires'] as int;
+        if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(e.key as String))
+          throw const FormatException();
+        if (expires > now)
+          _holds[e.key as String] = (
+            id: entry['id'] as String,
+            expires: expires,
+          );
+      }
+    } catch (_) {
+      // Never let a bad snapshot free a name early for another account.
+      broken = true;
+    }
+  }
+
+  bool _save() =>
+      _store?.now({
+        for (final e in _holds.entries)
+          e.key: {'id': e.value.id, 'expires': e.value.expires},
+      }) ??
+      true;
+
+  void sweep(int now) {
+    final before = _holds.length;
+    _holds.removeWhere((_, v) => v.expires <= now);
+    if (!broken && before != _holds.length) _save();
+    _attempts.removeWhere(
+      (_, times) => now - times.last >= Duration.millisecondsPerHour,
+    );
+  }
+
+  bool allow(String bucket, int now, int max) {
+    if (!_attempts.containsKey(bucket) && _attempts.length >= 16384)
+      return false;
+    final times = _attempts[bucket] ??= [];
+    times.removeWhere((t) => now - t >= Duration.millisecondsPerHour);
+    if (times.length >= max) return false;
+    times.add(now);
+    return true;
+  }
+
+  ({String id, int expires})? at(String key, int now) {
+    final hold = _holds[key];
+    return hold == null || hold.expires <= now ? null : hold;
+  }
+
+  bool blocks(String key, String id, int now) {
+    final hold = at(key, now);
+    return broken || (hold != null && hold.id != id);
+  }
+
+  /// No async gap between checking availability, persisting and replying.
+  /// Retrying a checkout can read the original expiry but never extend it.
+  String? reserve(String key, String id, String place, int now) {
+    if (broken) return 'down';
+    final existing = at(key, now);
+    if (existing != null) return existing.id == id ? null : 'unavailable';
+    if (_holds.values.any((h) => h.expires > now && h.id == id))
+      return 'conflict';
+    if (_holds.length >= _capacity ||
+        !allow('id/$id', now, 3) ||
+        (place.isNotEmpty && !allow('from/$place', now, 12)))
+      return 'limit';
+    _holds[key] = (id: id, expires: now + lifetime.inMilliseconds);
+    if (_save()) return null;
+    _holds.remove(key);
+    return 'down';
+  }
+
+  bool cancel(String key, String id) {
+    final hold = _holds[key];
+    if (broken || hold == null || hold.id != id) return false;
+    _holds.remove(key);
+    if (_save()) return true;
+    _holds[key] = hold;
+    return false;
+  }
+}
