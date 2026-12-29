@@ -396,6 +396,7 @@ for all of it.
 | `GHOST_DIR_VIA` | none | Where another relay holds this one's usernames (Uplink's official relays share one directory): its host or hub's address. `claim`, `release`, `name` and `whois` are passed on to it over the link kept with it (name it in `GHOST_FED_KEEP` too) and its answers passed back; while it can't be reached, a `whois` asked in the last hour is answered from memory and nothing is claimed here |
 | `GHOST_DIR_FOR` | none | On the relay that holds them: the relays whose people's usernames it holds, hosts or hubs' addresses, commas between. Only these may pass usernames on, and only for someone whose home record, where one is known, names the relay passing it |
 | `GHOST_USERNAME_HOLDS` | `0` | Enables 10-minute checkout holds on the authoritative directory. A hold never conveys ownership. Keep `username-holds.json` with directory data. |
+| `GHOST_SECONDARY_CLAIMS` | `0` | On the authoritative directory, permit a signed-in account to hold an unoccupied, eligible secondary name during the first 90 days. Wallet-only checkout retains its original start date. Requires active registration, holds and tagged names. |
 | `GHOST_COLLECTIBLE_START_MS` | unset | Unix milliseconds when the 90-day registration priority window begins. Before the configured instant reservations remain closed. At activation the relay freezes new bare claims. Enable the tagged directory first. No automatic release of occupied names occurs at expiry. |
 | `GHOST_TAGGED_NAMES` | `0` | Set to `1` on the directory and participating satellites to enable free usernames such as `maya#0123`. Only the directory allocates suffixes. |
 | `GHOST_TRUSTED_NAMES` | none | Comma-separated publisher names protected from tagged claims and collectible reservations, in addition to reserved words, `matt` and `GHOST_ADMIN_NAMES`. This list grants no permissions. |
@@ -407,6 +408,23 @@ hub held (unless `GHOST_HUB_KEEP_HELD=1`: "What it keeps"), and each app says wh
 
 **Not built:** rooms across relays (circles, spaces, calls stay on the relay they were made on), who is here across
 relays, and an account signing in on another relay than the one it was made on.
+
+### Secondary usernames and display choice
+
+A signed-in account uses `collectible` with `lookup`, `reserve` and `cancel`. One active hold per account
+lasts ten minutes. A secondary claim uses its real creation time and leaves the historical directory intact.
+The issuer requires a direct authenticated connection, checks both finalized registries, and seals the exact
+account, name, buyer and deadline before signing an account-bound `HolderMint` voucher for 1 MON.
+The account ID and wallet are public on mint. Linking is a separate transaction. Wallet challenges cannot
+make secondary claims during the first 90 days. Existing accounts keep their upgrade rights after day 90.
+
+Use `{"dir":"displayAs","op":"list","displayId":1}` on an authenticated connection to see your own
+linked choices. Pass `op:"add"` with a canonical `name` after binding to remember it without selecting it.
+Use `op:"set"` with a linked name to select it or an empty string to restore the original. Responses echo
+the request number and include the authenticated ID, selected spelling and linked names. Only the account
+may read this list. The directory keeps up to 32 spellings per account in handles.json for this picker and
+checks the current finalized binding on every read and write. A display choice never changes routing,
+sign-in, admin access or the primary record. Forgetting the account clears its choices.
 
 ### Free tagged usernames
 

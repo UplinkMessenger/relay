@@ -433,6 +433,10 @@ class Handles {
 
   /// The one badge each person shows beside their name, of those they have; their highest where they chose none.
   final Map<String, String> _showcase = {};
+  // Private per-account spellings submitted after linking. Neither the current
+  // selection nor this list is evidence of ownership or an authentication name.
+  final _displayAs = <String, String>{};
+  final _displayNames = <String, List<String>>{};
 
   /// The badge [id] shows beside their name: the one they chose while they have it, else their first; null for none.
   String? showcaseOf(String id) {
@@ -1310,7 +1314,7 @@ class Handles {
   /// before signing. A retry can only use this buyer and the exact same hold.
   /// The caller must cap the voucher at expires ~/ 1000 (chain timestamps use
   /// seconds). The authenticated caller, never a request field, supplies id.
-  ({bool legacy, int expires})? registrationHold({
+  ({bool legacy, bool secondary, int expires})? registrationHold({
     required String id,
     required String name,
     required int expires,
@@ -1327,12 +1331,16 @@ class Handles {
     final key = nameKey(name);
     final owner = _names[key]?['id'];
     final legacy = owner == id;
-    if (!legacy && (owner != null || now - start < _priorityWindow.inMilliseconds)) return null;
+    // A secondary claim is temporary and must never inherit an original
+    // holder's rights. Recheck the connection after the chain reads too.
+    final secondary = _holds.at(key, now)!.secondary;
+    if (secondary && (!_canClaimSecondary(id, null) || owner != null)) return null;
+    if (!legacy && (owner != null || !secondary && now - start < _priorityWindow.inMilliseconds)) return null;
     if (legacy && _nameOf[id] != key) return null;
     final chain = namesChain;
     if (chain != null && chain.knownOn(key) && (!legacy || !chain.onChainFor(id, key))) return null;
     if (seal && !_holds.seal(key, id, expires, buyer, now)) return null;
-    return (legacy: legacy, expires: expires);
+    return (legacy: legacy, secondary: secondary, expires: expires);
   }
 
   bool _checkoutMatches(String id, String name, int expires, String buyer, int now) {
@@ -1348,9 +1356,13 @@ class Handles {
   bool get _bareClosed => _tagged.migratedAt != null ||
       config.registrationStart != null && _now().millisecondsSinceEpoch >= config.registrationStart!;
 
+  bool _canClaimSecondary(String? id, String? forwardedKey) =>
+      config.secondaryClaims && !config.taggedVia && id != null && !_tagFrozen(id) &&
+      TaggedNames.validProof(id, forwardedKey ?? (_here.containsKey(id) ? _keys[id] : null));
+
   /// The public portal gets only availability. A proved connection supplies
   /// the identity for an in-app lookup, reservation or cancellation.
-  Map<String, Object?> collectible(String? id, String place, Object? typed, Object? op) {
+  Map<String, Object?> collectible(String? id, String place, Object? typed, Object? op, {String? forwardedKey}) {
     final name = typed is String && typed.length <= 128 ? tidyName(typed) : '';
     final now = _now().millisecondsSinceEpoch;
     Map<String, Object?> answer(String? status, {String? error, int? expires}) => {
@@ -1369,23 +1381,28 @@ class Handles {
     if (!goodName(name)) return fail('invalid');
     if (!fitName(name)) return op == 'lookup' ? answer('protected') : fail('unavailable');
     final key = nameKey(name);
-    if (op == 'cancel' && !_holds.cancel(key, id!)) return fail('unavailable');
+    if (op == 'cancel') {
+      if (_holds.at(key, now)?.secondary == true && !_canClaimSecondary(id, forwardedKey)) return fail('unavailable');
+      if (!_holds.cancel(key, id!)) return fail('unavailable');
+    }
     final holder = _names[key]?['id'];
     if (_issued(key) || holder != null && holder != id ||
         holder == null && (namesChain?.knownOn(key) ?? false)) {
       return op == 'reserve' ? fail('unavailable') : answer('taken');
     }
     final start = config.registrationStart;
+    var secondary = false;
     if (start != null && op != 'cancel') {
       if (start <= 0 || now < start || !config.taggedNames) return fail('disabled');
       // No new bare claims after activation. A tagged spelling, even the first
       // one assigned for a base, confers no preference over that base.
       if (holder == null && now - start < _priorityWindow.inMilliseconds) {
-        return op == 'lookup' ? answer('priority') : fail('priority');
+        secondary = _canClaimSecondary(id, forwardedKey);
+        if (!secondary) return op == 'lookup' ? answer('priority') : fail('priority');
       }
     }
     if (op == 'reserve') {
-      final error = _holds.reserve(key, id!, place, now);
+      final error = _holds.reserve(key, id!, place, now, secondary: secondary);
       if (error != null) return fail(error);
     }
     final hold = _holds.at(key, now);
@@ -1534,8 +1551,52 @@ class Handles {
 
   /// Only the satellite's tag cleanup is forwarded. Linked handles and the
   /// ordinary forget response stay on the originating relay.
-  bool forgetTagged(String id, String? key) =>
-      TaggedNames.validProof(id, key) && !_tagFrozen(id) && _tagged.forget(id);
+  bool forgetTagged(String id, String? key) {
+    if (!TaggedNames.validProof(id, key) || _tagFrozen(id) || !_tagged.forget(id)) return false;
+    _forgetDisplay(id);
+    return true;
+  }
+
+  void _forgetDisplay(String id) {
+    _displayAs.remove(id);
+    _displayNames.remove(id);
+    _changed();
+  }
+
+  /// Only the account can enumerate its own choices. Always consult the
+  /// finalized index, including on reads after restarts and transfers.
+  Map<String, Object?> _displayAnswer(String id, String? proof, Map said) {
+    final op = said['op'], name = said['name'], serial = said['displayId'];
+    final base = <String, Object?>{'dir': 'displayAs', if (serial is int) 'displayId': serial};
+    final no = {...base, 'ok': false};
+    final index = premiumNames;
+    if (!config.collectibles || config.taggedVia || _readFailed || _tagged.broken || index == null ||
+        _tagFrozen(id) || !TaggedNames.validProof(id, proof) || serial is! int || serial <= 0 ||
+        !_holds.allow('display/$id', _now().millisecondsSinceEpoch, 240)) return no;
+    bool linked(String value) => value.length <= 20 && value == tidyName(value) && _freeBase(value) && index.holder(nameKey(value)) == id;
+    final names = _displayNames[id] ?? const <String>[];
+    if (op == 'set' || op == 'add') {
+      if (name is! String || (name.isEmpty ? op != 'set' : !linked(name))) return no;
+      if (name.isNotEmpty && !names.contains(name)) {
+        // Bound the private list, retaining the current selection.
+        final previous = names.where((item) => item != _displayAs[id]);
+        _displayNames[id] = [name, if (_displayAs[id] case final chosen?) chosen, ...previous.take(_displayAs.containsKey(id) ? 30 : 31)];
+      }
+      if (op == 'set') {
+        if (name.isEmpty) {
+          _displayAs.remove(id);
+        } else {
+          _displayAs[id] = name;
+        }
+      }
+      _changed();
+    } else if (op != 'list') {
+      return no;
+    }
+    final choices = (_displayNames[id] ?? const <String>[]).where(linked).toList();
+    final chosen = _displayAs[id];
+    return {...base, 'ok': true, 'id': id, 'names': choices, 'selected': choices.contains(chosen) ? chosen : ''};
+  }
 
   int get names => _names.length;
 
@@ -1686,6 +1747,8 @@ class Handles {
         (all['was'] as Map? ?? const {}).forEach((id, names) => _was[id as String] = [for (final n in names as List) '$n']);
         (all['souls'] as Map? ?? const {}).forEach((id, n) => _souls[id as String] = (n as num).toInt());
         (all['special'] as Map? ?? const {}).forEach((id, list) => _special[id as String] = (list as List).cast<String>().toList());
+        (all['displayAs'] as Map? ?? const {}).forEach((id, name) => _displayAs[id as String] = name as String);
+        (all['displayNames'] as Map? ?? const {}).forEach((id, names) => _displayNames[id as String] = (names as List).cast<String>());
         (all['showcase'] as Map? ?? const {}).forEach((id, b) => _showcase[id as String] = b as String);
         (all['packs'] as Map? ?? const {}).forEach((id, list) => _packs[id as String] = [for (final p in list as List) if (p is String && _packShape.hasMatch(p)) p]);
         (all['owned'] as Map? ?? const {}).forEach((id, list) => _owned[id as String] = [for (final p in list as List) if (p is String && _itemShape.hasMatch(p)) p]);
@@ -1831,6 +1894,8 @@ class Handles {
       'souls': _souls,
       'special': _special,
       'showcase': _showcase,
+      if (_displayAs.isNotEmpty) 'displayAs': _displayAs,
+      if (_displayNames.isNotEmpty) 'displayNames': _displayNames,
       'packs': _packs,
       'owned': _owned,
       'grants': _grants,
@@ -2068,6 +2133,8 @@ class Handles {
         case 'collectible':
           if ((_keys[id] ?? givenKey) == null) return err('Connect again, then try.');
           tell(collectible(id, place, said['name'], said['op']));
+        case 'displayAs':
+          tell(_displayAnswer(id, givenKey ?? (_here.containsKey(id) ? _keys[id] : null), said));
         case 'premiumCheckout':
           final handler = premiumCheckout;
           final name = said['name'], expires = said['expires'], buyer = said['buyer'];
@@ -2456,6 +2523,7 @@ class Handles {
           if (_tagged.broken || _tagged.mine(id) != null && !forgetTagged(id, givenKey ?? _keys[id])) {
             return err('Tagged names are temporarily unavailable.');
           }
+          _forgetDisplay(id);
           // Everything about this install, gone: its links, its listing, its watch list, what waited for it.
           for (final link in (_links.remove(id) ?? const <String, Map<String, String>>{}).values) {
             if (_account[link['a']] == id) _account.remove(link['a']);
@@ -2672,6 +2740,7 @@ class Handles {
   /// The username [old] holds, given up: a contested move whose claimants all gave it up, so it is no one's.
   void releaseFrozen(String old) {
     _tagged.forget(old);
+    _forgetDisplay(old);
     final k = _nameOf.remove(old);
     if (k == null) return;
     _remember(old, k);
@@ -3122,6 +3191,7 @@ class HandlesConfig {
     this.adminHash = '',
     this.adminNames = const ['matt'],
     this.collectibles = false,
+    this.secondaryClaims = false,
     this.registrationStart,
     this.giftPacks = const ['alpha'],
     this.taggedNames = false,
@@ -3152,6 +3222,7 @@ class HandlesConfig {
         adminHash: env['GHOST_ADMIN_HASH'] ?? '',
         registrationStart: env.containsKey('GHOST_COLLECTIBLE_START_MS')
             ? int.tryParse(env['GHOST_COLLECTIBLE_START_MS']!.trim()) ?? -1 : null,
+        secondaryClaims: env['GHOST_SECONDARY_CLAIMS'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isEmpty,
         collectibles: env['GHOST_USERNAME_HOLDS'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isEmpty,
         adminNames: [for (final n in (env['GHOST_ADMIN_NAMES'] ?? 'matt').split(',')) if (n.trim().isNotEmpty) n.trim()],
         taggedNames: env['GHOST_TAGGED_NAMES'] == '1' && (env['GHOST_DIR_VIA'] ?? '').trim().isEmpty,
@@ -3177,6 +3248,7 @@ class HandlesConfig {
   final String adminHash;
   final List<String> adminNames;
   final bool collectibles;
+  final bool secondaryClaims;
 
   /// Unix milliseconds when permanent registration is activated. A missing
   /// value keeps the isolated testnet checkout. A bad or future date fails closed.

@@ -50,8 +50,13 @@ String _record(String id, List<int> key) =>
 /// Record the entire request list for pin and ABI checks outside issue()'s
 /// fail-closed exception handler.
 class _Fixture {
-  _Fixture({this.legacy = false, this.duringPriority = false, this.fault});
-  final bool legacy, duringPriority;
+  _Fixture({
+    this.secondary = false,
+    this.legacy = false,
+    this.duringPriority = false,
+    this.fault,
+  });
+  final bool legacy, duringPriority, secondary;
   final String? fault;
   int time = _now, lag = 0;
   int get end => duringPriority ? _now + 86400 : _now - 86400;
@@ -73,6 +78,7 @@ class _Fixture {
     handles = Handles(
       config: HandlesConfig(
         collectibles: true,
+        secondaryClaims: secondary,
         taggedNames: true,
         registrationStart: start * 1000,
       ),
@@ -221,6 +227,60 @@ void main() {
         await f.registry.checkoutState(_nameKey, _issuer, f.end + 1),
         isNull,
       );
+    },
+  );
+
+  test(
+    'day one secondary is an account-bound 1 MON voucher, never a public mint',
+    () async {
+      final f = _Fixture(secondary: true, duringPriority: true);
+      await f.init();
+      expect(f.handles.nameHeldSince(_id), isNull);
+      final result = await f.send();
+      expect(result['mode'], 'holderMint');
+      final signature = Eip712.unhex(result['signature'] as String);
+      expect(
+        Secp256k1.signerOfDigest(Eip712.unhex(_holderMint), signature),
+        _issuer,
+      );
+      expect(
+        Secp256k1.signerOfDigest(Eip712.unhex(_mint), signature),
+        isNot(_issuer),
+      );
+      expect(result['deadline'], _now + 600);
+      expect(f.handles.holderOf('maya'), isNull);
+      f.time += 7;
+      expect(await f.issue({'buyer': _other}), {'ok': false});
+      expect(f.handles.collectible(_id, '', 'maya', 'cancel')['ok'], false);
+      f.time = _now + 600;
+      expect(await f.issue(), {'ok': false});
+    },
+  );
+
+  test(
+    'secondary approvals cannot replace even the same account’s on-chain claim',
+    () async {
+      final f = _Fixture(secondary: true, duringPriority: true);
+      await f.init();
+      f.holder = _record(_id, _key);
+      expect(await f.issue(), {'ok': false});
+      f.time += 7;
+      f.holder = _record(Hub.nameOf(_secondKey), _secondKey);
+      expect(await f.issue(), {'ok': false});
+    },
+  );
+
+  test(
+    'secondary reservation cancelled while reading the chain cannot be signed',
+    () async {
+      final f = _Fixture(secondary: true, duringPriority: true)
+        ..pause = Completer<void>();
+      await f.init();
+      final result = f.issue();
+      await f.waiting.future.timeout(const Duration(seconds: 3));
+      expect(f.handles.collectible(_id, '', 'maya', 'cancel')['ok'], true);
+      f.pause!.complete();
+      expect(await result, {'ok': false});
     },
   );
 

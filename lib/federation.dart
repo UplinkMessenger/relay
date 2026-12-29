@@ -3280,7 +3280,7 @@ class Federation {
   // --- the one username directory (FedConfig.dirVia, FedConfig.dirFor) --------------------------------------------
 
   /// The username messages passed on to the one directory.
-  static const dirMessages = {'claim', 'release', 'name', 'whois', 'collectible', 'tagged'};
+  static const dirMessages = {'claim', 'release', 'name', 'whois', 'collectible', 'tagged', 'displayAs'};
 
   /// How long a holder the directory named is remembered here, to answer `whois` with while it can't be reached.
   static const dirRemembered = Duration(hours: 1);
@@ -3379,6 +3379,10 @@ class Federation {
       'dir': dir,
       'from': asker,
       'name': ?tidy,
+      if (dir == 'displayAs') ...{
+        'op': said['op'], 'displayId': said['displayId'],
+        if (said['name'] == '') 'name': '',
+      },
       if (dir == 'collectible' || dir == 'tagged') ...{
         'op': said['op'],
         if (place.isNotEmpty) 'place': hexOf(sha256(utf8.encode(place))),
@@ -3444,7 +3448,7 @@ class Federation {
     if (rec is Map && rec['a'] == from) _takeRecord(rec, from: 'relay:u:${link.url}', perHour: checksAnHour * 10);
     // For owner-only tag operations a forwarded public key alone cannot
     // substitute for the signed home record connecting it to this satellite.
-    final needsHome = dir == 'forget' || dir == 'tagged' && said['op'] != 'lookup';
+    final needsHome = dir == 'forget' || dir == 'displayAs' || dir == 'tagged' && said['op'] != 'lookup';
     final checkHome = dir == 'claim' || dir == 'release' || dir == 'collectible' || dir == 'tagged';
     if ((needsHome || checkHome && homes.of(from) != null) && !_speaksFor(link, from)) {
       return answer({'dir': 'err', 'about': dir, 'err': 'Your relay does not speak for you here. Connect again, then try.'});
@@ -3452,6 +3456,11 @@ class Federation {
     if (dir == 'forget') {
       if (!h.forgetTagged(from, proved)) return answer({'dir': 'err', 'about': dir, 'err': 'unavailable'});
       return answer({'dir': 'forgotten'});
+    }
+    if (dir == 'displayAs') {
+      if (proved == null) return answer({'dir': 'err', 'about': dir, 'err': 'bad'});
+      final request = {'dir': dir, 'name': said['name'], 'op': said['op'], 'displayId': said['displayId']};
+      return unawaited(h.said(from, request, answer, proved));
     }
     if (dir == 'collectible' || dir == 'tagged') {
       if (proved == null) return answer({'dir': 'err', 'about': dir, 'err': 'bad'});
@@ -3461,7 +3470,10 @@ class Federation {
         final request = <String, Object?>{'dir': dir, 'name': ?said['name'], 'op': said['op']};
         return unawaited(h.said(from, request, answer, proved, '${link.url}|$suffix'));
       }
-      return answer(h.collectible(from, '${link.url}|$suffix', said['name'], said['op']));
+      // Only a signed home record can qualify a satellite reservation.
+      // Checkout still requires a direct authenticated directory session.
+      return answer(h.collectible(from, '${link.url}|$suffix', said['name'], said['op'],
+          forwardedKey: _speaksFor(link, from) ? proved : ''));
     }
     final asked = <String, Object?>{'dir': dir, 'name': ?said['name']};
     unawaited(h.said(from, asked, (m) => answer(dir == 'whois' ? withHome(m) : m), dir == 'claim' ? proved : null));

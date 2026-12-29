@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'kept_whole.dart';
 
+typedef _Hold = ({String id, int expires, String? buyer, bool secondary});
+
 /// Short checkout holds. Only the directory that arbitrates free claims writes
 /// this file. A hold conveys neither ownership nor an authorization to mint.
 class UsernameHolds {
@@ -13,7 +15,7 @@ class UsernameHolds {
   static const lifetime = Duration(minutes: 10);
   static const _capacity = 2048;
   final KeptWhole? _store;
-  final _holds = <String, ({String id, int expires, String? buyer})>{};
+  final _holds = <String, _Hold>{};
   final _attempts = <String, List<int>>{};
   bool broken = false;
 
@@ -32,9 +34,17 @@ class UsernameHolds {
         }
         if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(e.key as String))
           throw const FormatException();
+        final secondary = entry.containsKey('secondary')
+            ? entry['secondary'] as bool
+            : false;
+        if (secondary &&
+            (!RegExp(r'^[0-9a-f]{32}$').hasMatch(entry['id'] as String) ||
+                expires > now + lifetime.inMilliseconds))
+          throw const FormatException();
         if (expires > now)
           _holds[e.key as String] = (
             id: entry['id'] as String,
+            secondary: secondary,
             expires: expires,
             buyer: buyer,
           );
@@ -52,6 +62,7 @@ class UsernameHolds {
             'id': e.value.id,
             'expires': e.value.expires,
             'buyer': ?e.value.buyer,
+            if (e.value.secondary) 'secondary': true,
           },
       }) ??
       true;
@@ -75,7 +86,7 @@ class UsernameHolds {
     return true;
   }
 
-  ({String id, int expires, String? buyer})? at(String key, int now) {
+  _Hold? at(String key, int now) {
     final hold = _holds[key];
     return hold == null || hold.expires <= now ? null : hold;
   }
@@ -87,7 +98,13 @@ class UsernameHolds {
 
   /// No async gap between checking availability, persisting and replying.
   /// Retrying a checkout can read the original expiry but never extend it.
-  String? reserve(String key, String id, String place, int now) {
+  String? reserve(
+    String key,
+    String id,
+    String place,
+    int now, {
+    bool secondary = false,
+  }) {
     if (broken) return 'down';
     final existing = at(key, now);
     if (existing != null) return existing.id == id ? null : 'unavailable';
@@ -97,7 +114,12 @@ class UsernameHolds {
         !allow('id/$id', now, 3) ||
         (place.isNotEmpty && !allow('from/$place', now, 12)))
       return 'limit';
-    _holds[key] = (id: id, expires: now + lifetime.inMilliseconds, buyer: null);
+    _holds[key] = (
+      id: id,
+      expires: now + lifetime.inMilliseconds,
+      buyer: null,
+      secondary: secondary,
+    );
     if (_save()) return null;
     _holds.remove(key);
     return 'down';
@@ -120,7 +142,12 @@ class UsernameHolds {
         !validBuyer(buyer))
       return false;
     if (hold.buyer != null) return hold.buyer == buyer;
-    _holds[key] = (id: id, expires: expires, buyer: buyer);
+    _holds[key] = (
+      id: id,
+      expires: expires,
+      buyer: buyer,
+      secondary: hold.secondary,
+    );
     if (_save()) return true;
     _holds[key] = hold;
     return false;

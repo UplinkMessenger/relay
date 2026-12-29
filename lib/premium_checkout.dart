@@ -95,12 +95,12 @@ class PremiumCheckout {
       if (state == null ||
           deadline <= state.time ||
           state.holder != null && (state.holder != id || !hold.legacy) ||
-          !hold.legacy && state.time < end)
+          !hold.legacy && !hold.secondary && state.time < end)
         return _no;
       if (deadline > state.time + 600) deadline = state.time + 600;
       final mode = state.holder != null
           ? 'upgrade'
-          : hold.legacy
+          : hold.legacy || hold.secondary
           ? 'holderMint'
           : 'mint';
       final holder = mode == 'holderMint';

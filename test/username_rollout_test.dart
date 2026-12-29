@@ -39,10 +39,23 @@ void main() {
   late Install alice, bob, carol;
   late _Finalized chain;
 
-  void open() {
-    h = Handles(now: () => now, dataDir: data, config: config)
-      ..premiumNames = chain
-      ..load();
+  void open({bool secondary = false}) {
+    final enabled = HandlesConfig(
+      taggedNames: true,
+      collectibles: true,
+      secondaryClaims: true,
+      registrationStart: launch.millisecondsSinceEpoch,
+      adminNames: config.adminNames,
+      trustedNames: config.trustedNames,
+    );
+    h =
+        Handles(
+            now: () => now,
+            dataDir: data,
+            config: secondary ? enabled : config,
+          )
+          ..premiumNames = chain
+          ..load();
     for (final who in [alice, bob, carol]) {
       h.came(who.id, (_) {}, key: who.key);
     }
@@ -72,6 +85,145 @@ void main() {
     }, (m) => reply = m);
     return reply;
   }
+
+  test(
+    'early secondary claims belong to signed-in users and preserve original names',
+    () async {
+      expect((await ask(alice, 'claim', name: 'maya'))['ok'], true);
+      final age = h.nameHeldSince(alice.id);
+      h.save();
+      now = launch;
+      open(secondary: true);
+      for (final name in ['matt', 'ops', 'admin', 'teamdev', 'maya']) {
+        expect(
+          h.collectible(bob.id, '', name, 'reserve')['ok'],
+          false,
+          reason: name,
+        );
+      }
+      const name = 'sunrise';
+      expect(h.collectible(null, '', name, 'lookup')['status'], 'priority');
+      expect(h.collectible('wallet:$buyer', '', name, 'reserve')['ok'], false);
+      expect(
+        h.usernameRequest('challenge', '', {
+          'name': name,
+          'action': 'reserve',
+          'wallet': buyer,
+        })['ok'],
+        false,
+      );
+      expect(h.collectible(Install().id, '', name, 'reserve')['ok'], false);
+      expect(
+        h.collectible(
+          alice.id,
+          '',
+          name,
+          'reserve',
+          forwardedKey: base64Encode(bob.key),
+        )['ok'],
+        false,
+      );
+      expect(
+        h.collectible(alice.id, '', name, 'lookup')['status'],
+        'available',
+      );
+      final expires =
+          h.collectible(alice.id, '', name, 'reserve')['expires'] as int;
+      expect(expires, now.millisecondsSinceEpoch + 600000);
+      expect(h.collectible(bob.id, '', name, 'reserve')['ok'], false);
+      expect(h.collectible(bob.id, '', name, 'cancel')['ok'], false);
+      expect(
+        h.collectible(alice.id, '', 'moonrise', 'reserve')['err'],
+        'conflict',
+      );
+      expect(h.holderOf(name), isNull);
+      expect(h.holderOf('maya'), alice.id);
+      expect(h.nameHeldSince(alice.id), age);
+      h.save();
+      now = launch.add(const Duration(minutes: 1));
+      open(secondary: true);
+      expect(h.collectible(alice.id, '', name, 'reserve')['expires'], expires);
+      expect(
+        h.registrationHold(
+          id: alice.id,
+          name: name,
+          buyer: buyer,
+          expires: expires,
+          priorityEndsAt: ends,
+        ),
+        (legacy: false, secondary: true, expires: expires),
+      );
+      h.save();
+      open();
+      expect(
+        h.registrationHold(
+          id: alice.id,
+          name: name,
+          buyer: buyer,
+          expires: expires,
+          priorityEndsAt: ends,
+        ),
+        isNull,
+      );
+      h.save();
+      now = launch.add(const Duration(minutes: 10));
+      open(secondary: true);
+      expect(h.collectible(bob.id, '', name, 'reserve')['status'], 'held');
+      expect(h.collectible(bob.id, '', name, 'cancel')['ok'], true);
+      now = boundary;
+      expect(
+        h.collectible('wallet:$buyer', '', name, 'reserve')['status'],
+        'held',
+      );
+    },
+  );
+
+  test(
+    'display preference is private, rechecked and independent of the original identity',
+    () async {
+      await ask(alice, 'claim', name: 'maya');
+      final age = h.nameHeldSince(alice.id);
+      now = launch;
+      Future<Map> display(Install who, String op, [String? name]) async {
+        late Map result;
+        await h.said(who.id, {
+          'dir': 'displayAs',
+          'op': op,
+          'name': ?name,
+          'displayId': 7,
+          'id': alice.id,
+        }, (r) => result = r);
+        return result;
+      }
+
+      const name = 'mayaday';
+      final hash = Handles.nameKey(name);
+      expect((await display(alice, 'set', name))['ok'], false);
+      chain.minted.add(hash);
+      expect((await display(alice, 'set', name))['ok'], false);
+      chain.bindings[hash] = alice.id;
+      chain.bindings[Handles.nameKey('matt')] = alice.id;
+      expect((await display(alice, 'set', 'matt'))['ok'], false);
+      expect((await display(bob, 'set', name))['ok'], false);
+      expect((await display(alice, 'add', name))['selected'], '');
+      expect((await display(alice, 'set', name))['selected'], name);
+      expect((await display(bob, 'list'))['names'], isEmpty);
+      h.save();
+      open();
+      expect((await display(alice, 'list'))['selected'], name);
+      expect(h.holderOf('maya'), alice.id);
+      expect(h.holderOf(name), alice.id);
+      expect(h.nameHeldSince(alice.id), age);
+      expect((await display(alice, 'set', ''))['selected'], '');
+      expect((await display(alice, 'set', name))['selected'], name);
+      chain.bindings[hash] = bob.id;
+      expect((await display(alice, 'list'))['selected'], '');
+      expect((await display(alice, 'list'))['names'], isEmpty);
+      expect((await display(alice, 'set', name))['ok'], false);
+      expect(h.holderOf('maya'), alice.id);
+      expect(h.holderOf(name), bob.id);
+    },
+  );
 
   test(
     'day 90 changes public presentation, never the original account, age or upgrade right',
@@ -354,7 +506,7 @@ void main() {
       now = launch;
       final deadline =
           h.collectible(alice.id, '', 'maya', 'reserve')['expires'] as int;
-      ({bool legacy, int expires})? read({
+      ({bool legacy, bool secondary, int expires})? read({
         String? account,
         String? name,
         int? expires,
@@ -376,13 +528,17 @@ void main() {
       expect(read(until: ends + 1), isNull);
       expect(read(wallet: '0x${'0' * 40}'), isNull);
       expect(read(wallet: buyer.toUpperCase()), isNull);
-      expect(read(), (legacy: true, expires: deadline));
+      expect(read(), (legacy: true, secondary: false, expires: deadline));
       expect(read(seal: true), read());
       expect(read(wallet: other), isNull);
       h.save();
       open();
       expect(read(wallet: other, seal: true), isNull);
-      expect(read(seal: true), (legacy: true, expires: deadline));
+      expect(read(seal: true), (
+        legacy: true,
+        secondary: false,
+        expires: deadline,
+      ));
       expect(h.collectible(alice.id, '', 'maya', 'cancel')['ok'], false);
       expect(
         h.collectible(alice.id, '', 'maya', 'reserve')['expires'],
@@ -397,6 +553,7 @@ void main() {
       expect(next, greaterThan(deadline));
       expect(read(expires: next, wallet: other, seal: true), (
         legacy: true,
+        secondary: false,
         expires: next,
       ));
     },
@@ -429,7 +586,7 @@ void main() {
           priorityEndsAt: ends,
           seal: true,
         ),
-        (legacy: false, expires: expires),
+        (legacy: false, secondary: false, expires: expires),
       );
       expect(h.collectible(owner, '', 'maya', 'cancel')['ok'], false);
     },
