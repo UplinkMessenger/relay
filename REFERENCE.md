@@ -432,7 +432,7 @@ The reader only observes the chain and never loads a signing key.
 
 | Setting | Required value |
 | --- | --- |
-| `GHOST_NAMES_CHAIN_CONTRACT` | Existing UplinkNames directory address |
+| `GHOST_COLLECTIBLE_DIRECTORY` | Existing UplinkNames directory address |
 | `GHOST_COLLECTIBLE_CONTRACT` | Activated UplinkCollectiblesMainnet address |
 | `GHOST_COLLECTIBLE_FROM_BLOCK` | Positive decimal deployment height, including the first possible binding |
 | `GHOST_COLLECTIBLE_RPC` | Comma-separated HTTPS endpoints on at least two independent hosts supporting finalized blocks, logs and EIP-1898 canonical block-hash reads |

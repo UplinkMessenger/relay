@@ -191,6 +191,9 @@ class Handles {
   /// Read-only finalized collectible bindings. No badge request makes a chain call.
   PremiumNames? premiumNames;
 
+  /// Issuer wired only on the authoritative directory, never a satellite.
+  Future<Map<String, Object?>> Function(String id, Map data)? premiumCheckout;
+
   Map<String, List<String>> _premiumFor(String asker, String? key, List<String> ids, List<String> names) {
     final index = premiumNames;
     if (index == null || _readFailed || _tagged.broken || ids.isEmpty || names.isEmpty ||
@@ -202,7 +205,9 @@ class Handles {
       final holder = index.holder(hash);
       if (holder == null || !requested.contains(holder) || _tagFrozen(holder) || !_freeBase(name)) continue;
       final legacy = _names[hash]?['id'];
-      if (legacy != null && legacy != holder) continue;
+      // Before activation a conflicting local claim still suppresses the badge.
+      // Once live, the current finalized binding wins even during priority.
+      if (legacy != null && legacy != holder && !_bareClosed) continue;
       (premium[holder] ??= []).add(hash);
     }
     return premium;
@@ -398,6 +403,9 @@ class Handles {
     if (!goodName(name)) return;
     final k = nameKey(name);
     if (_names[k] == null || _shown[k] == tidyName(name)) return;
+    // A public lookup after cutoff cannot provide a missing legacy spelling.
+    // Only the original owner's authenticated hello can do so.
+    if (_premiumOnly(k)) return;
     _shown[k] = tidyName(name);
     _changed();
   }
@@ -867,7 +875,9 @@ class Handles {
   /// The username [id] holds as it was typed, where the relay has been told it (since 2026-11-19); null otherwise.
   String? usernameOf(String id) {
     final k = _nameOf[id];
-    return k == null ? null : _shown[k];
+    if (k == null) return null;
+    if (!_usesTag(id, k)) return _shown[k];
+    return _aliasFor(id, k);
   }
 
   /// What the souls message says to [id], without its `dir`: for `POST /stardust/souls` (stardust_bridge.dart).
@@ -1279,7 +1289,7 @@ class Handles {
       if (status != 'available' && status != 'busy') return {'ok': false, 'err': 'unavailable'};
       final proof = _portal.issue(lookup['name'] as String, wallet, action);
       if (proof == null) return invalid;
-      return {'ok': true, 'nonce': proof.nonce, 'deadline': proof.deadline};
+      return {'ok': true, 'nonce': proof.nonce, 'deadline': proof.deadline, 'chainId': UsernamePortal.network};
     }
     if (route == 'confirm') {
       final nonce = data['nonce'], signature = data['signature'];
@@ -1294,8 +1304,49 @@ class Handles {
 
   late final _holds = UsernameHolds(dataDir);
 
-  bool get _bareClosed => config.registrationStart != null &&
-      _now().millisecondsSinceEpoch >= config.registrationStart!;
+  static const _priorityWindow = Duration(days: 90);
+
+  /// The issuer checks before preparing an authorization and seals immediately
+  /// before signing. A retry can only use this buyer and the exact same hold.
+  /// The caller must cap the voucher at expires ~/ 1000 (chain timestamps use
+  /// seconds). The authenticated caller, never a request field, supplies id.
+  ({bool legacy, int expires})? registrationHold({
+    required String id,
+    required String name,
+    required int expires,
+    required String buyer,
+    required int priorityEndsAt,
+    bool seal = false,
+  }) {
+    final start = config.registrationStart;
+    final now = _now().millisecondsSinceEpoch;
+    if (!config.collectibles || !config.taggedNames || config.taggedVia ||
+        start == null || start <= 0 || start > now || start % 1000 != 0 ||
+        start ~/ 1000 + _priorityWindow.inSeconds != priorityEndsAt ||
+        !_checkoutMatches(id, name, expires, buyer, now)) return null;
+    final key = nameKey(name);
+    final owner = _names[key]?['id'];
+    final legacy = owner == id;
+    if (!legacy && (owner != null || now - start < _priorityWindow.inMilliseconds)) return null;
+    if (legacy && _nameOf[id] != key) return null;
+    final chain = namesChain;
+    if (chain != null && chain.knownOn(key) && (!legacy || !chain.onChainFor(id, key))) return null;
+    if (seal && !_holds.seal(key, id, expires, buyer, now)) return null;
+    return (legacy: legacy, expires: expires);
+  }
+
+  bool _checkoutMatches(String id, String name, int expires, String buyer, int now) {
+    if (_readFailed || _tagged.broken || _holds.broken || name.length > 20 || name != tidyName(name) ||
+        !_freeBase(name) || !UsernameHolds.validBuyer(buyer) || _tagFrozen(id)) return false;
+    if (id != 'wallet:$buyer' && !TaggedNames.validProof(id, _keys[id])) return false;
+    final key = nameKey(name);
+    if (_issued(key)) return false;
+    final hold = _holds.at(key, now);
+    return hold != null && hold.id == id && hold.expires == expires && (hold.buyer == null || hold.buyer == buyer);
+  }
+
+  bool get _bareClosed => _tagged.migratedAt != null ||
+      config.registrationStart != null && _now().millisecondsSinceEpoch >= config.registrationStart!;
 
   /// The public portal gets only availability. A proved connection supplies
   /// the identity for an in-app lookup, reservation or cancellation.
@@ -1320,7 +1371,8 @@ class Handles {
     final key = nameKey(name);
     if (op == 'cancel' && !_holds.cancel(key, id!)) return fail('unavailable');
     final holder = _names[key]?['id'];
-    if (holder != null && holder != id || holder == null && (namesChain?.knownOn(key) ?? false)) {
+    if (_issued(key) || holder != null && holder != id ||
+        holder == null && (namesChain?.knownOn(key) ?? false)) {
       return op == 'reserve' ? fail('unavailable') : answer('taken');
     }
     final start = config.registrationStart;
@@ -1328,7 +1380,7 @@ class Handles {
       if (start <= 0 || now < start || !config.taggedNames) return fail('disabled');
       // No new bare claims after activation. A tagged spelling, even the first
       // one assigned for a base, confers no preference over that base.
-      if (holder == null && now - start < const Duration(days: 90).inMilliseconds) {
+      if (holder == null && now - start < _priorityWindow.inMilliseconds) {
         return op == 'lookup' ? answer('priority') : fail('priority');
       }
     }
@@ -1345,8 +1397,83 @@ class Handles {
   // publisher checks or on-chain ownership. The same base can belong to many people.
   late final _tagged = TaggedNames(dataDir, _random);
   late final _protectedBases = {'matt', ...config.adminNames.map(tidyName), ...config.trustedNames.map(tidyName)};
+  late final _protectedKeys = {..._protectedBases, ...reserved}.map(nameKey).toSet();
 
   bool _freeBase(String name) => goodName(name) && fitName(name) && !_protectedBases.contains(name);
+
+  /// Checked synchronously on reads as well as by sweep(). Even the first
+  /// lookup at the deadline observes the new directory. The original record
+  /// stays private for the upgrade, account age and publishing permissions.
+  bool _advancePriority() {
+    if (_tagged.migratedAt != null) return true;
+    final start = config.registrationStart;
+    if (!config.taggedNames || start == null || start <= 0 ||
+        _now().millisecondsSinceEpoch - start < _priorityWindow.inMilliseconds) return false;
+    if (!_readFailed && !_tagged.broken) {
+      _tagged.migrate(start + _priorityWindow.inMilliseconds, _legacyTags());
+    }
+    return true;
+  }
+
+  bool get _pastPriority => _advancePriority();
+
+  // Issuance is permanent even if a transfer cleared the binding or the
+  // finalized index is temporarily stale. Neither case restores a legacy route.
+  bool _issued(String hash) => premiumNames?.issued(hash) == true || premiumNames?.holder(hash) != null;
+
+  bool _premiumOnly(String hash) => !_protectedKeys.contains(hash) && (_pastPriority || _issued(hash));
+
+  bool _usesTag(String id, String hash) => _premiumOnly(hash) &&
+      (_tagFrozen(id) || _tagged.broken || premiumNames?.holder(hash) != id);
+
+  String? _aliasFor(String id, String hash) {
+    if (_readFailed || _tagged.broken || _tagFrozen(id)) return null;
+    var alias = _tagged.mine(id);
+    // An early mint cuts over just this account. Persist its fallback alias
+    // on the first read, without advancing the directory's 90-day marker.
+    if (alias == null && config.taggedNames && _usesTag(id, hash)) {
+      final name = _shown[hash], record = _names[hash];
+      final key = record?['key'];
+      if (name != null && name == tidyName(name) && nameKey(name) == hash && _freeBase(name) &&
+          _nameOf[id] == hash && record?['id'] == id && TaggedNames.validProof(id, key)) {
+        alias = _tagged.claim(name, id, key!);
+      }
+    }
+    if (alias == null) return null;
+    final base = TaggedNames.baseOf(alias);
+    return base != null && _freeBase(base) && nameKey(base) == hash ? alias : null;
+  }
+
+  TaggedHolder? _resolveTag(String name) {
+    final base = TaggedNames.baseOf(name);
+    if (!config.taggedNames || base == null || !_freeBase(base) || _readFailed) return null;
+    _advancePriority();
+    if (_tagged.broken) return null;
+    final found = _tagged.lookup(name);
+    if (found == null || _tagFrozen(found.id)) return null;
+    final hash = _nameOf[found.id];
+    if (hash != null && (!_premiumOnly(hash) || _aliasFor(found.id, hash) != name)) return null;
+    return found;
+  }
+
+  /// Only a fresh, finalized binding with the corresponding public key is
+  /// routable. Transferring an alias never moves the previous owner's keys,
+  /// login, contact links, account age or publisher permissions.
+  TaggedHolder? _resolveBare(String name) {
+    if (!goodName(name)) return null;
+    final hash = nameKey(name);
+    final record = _names[hash], id = record?['id'], key = record?['key'];
+    if (!_premiumOnly(hash)) {
+      return id != null && key != null ? (id: id, key: key) : null;
+    }
+    if (_readFailed || _tagged.broken || !_freeBase(tidyName(name))) return null;
+    final premium = premiumNames?.holder(hash);
+    if (premium == null || _tagFrozen(premium)) return null;
+    final alias = _tagged.mine(premium);
+    final proof = _keys[premium] ?? _names[_nameOf[premium]]?['key'] ??
+        (alias == null ? null : _tagged.lookup(alias)?.key);
+    return TaggedNames.validProof(premium, proof) ? (id: premium, key: proof!) : null;
+  }
 
   Iterable<({String name, String id, String key})> _legacyTags() sync* {
     for (final e in _names.entries) {
@@ -1369,12 +1496,15 @@ class Handles {
       if (found != null) ...{'id': found.id, 'key': found.key},
     };
     if (!config.taggedNames) return fail('disabled');
+    final after = _pastPriority;
     if (_readFailed || _tagged.broken) return fail('down');
     if (!TaggedNames.validProof(id, key)) return fail('invalid');
     if (_tagFrozen(id)) return fail('frozen');
-    final mine = _tagged.mine(id);
+    final legacy = _nameOf[id];
     if (op == 'mine') {
       if (typed != null && typed != '') return fail('invalid');
+      if (legacy != null && !_premiumOnly(legacy)) return fail('none');
+      final mine = legacy == null ? _tagged.mine(id) : _aliasFor(id, legacy);
       if (mine == null) return fail('none');
       return _freeBase(TaggedNames.baseOf(mine)!) ? ok(mine) : fail('unavailable');
     }
@@ -1388,10 +1518,14 @@ class Handles {
       final found = _tagged.lookup(name);
       if (found == null) return fail('none');
       if (_tagFrozen(found.id)) return fail('frozen');
+      final hash = _nameOf[found.id];
+      if (hash != null && (!_premiumOnly(hash) || _aliasFor(found.id, hash) != name)) return fail('none');
       return ok(name, found);
     }
     if (op != 'claim' || TaggedNames.baseOf('$name#0001') == null) return fail('invalid');
     if (!_freeBase(name)) return fail('unavailable');
+    if (legacy != null && (legacy != nameKey(name) || !after && !_usesTag(id, legacy))) return fail('unavailable');
+    final mine = _tagged.mine(id);
     if (mine != null) return TaggedNames.baseOf(mine) == name ? ok(mine) : fail('conflict');
     if (place.isNotEmpty && !place.endsWith('|') && !_holds.allow('tagged/$place', _now().millisecondsSinceEpoch, 12)) return fail('limit');
     final assigned = _tagged.claim(name, id, key!);
@@ -1617,7 +1751,7 @@ class Handles {
       if (id != null) _nameOf[id] = e.key;
     }
     _tagged.load();
-    if (config.taggedNames && !_readFailed) _tagged.migrate(_legacyTags());
+    _advancePriority();
   }
 
   /// The key verified numbers' hashes are kept under ([PhoneKey]); null with no data folder, or where it can't be had.
@@ -1731,6 +1865,7 @@ class Handles {
   /// Forgets sign-ins that were started and never finished, and codes by text that have run out.
   void sweep() {
     final now = _now();
+    _advancePriority();
     _holds.sweep(now.millisecondsSinceEpoch);
     final cutoff = now.subtract(stateLife);
     _asked.removeWhere((_, a) => a.at.isBefore(cutoff));
@@ -1865,6 +2000,13 @@ class Handles {
           if (mine is String && goodName(mine) && held != null && nameKey(mine) == held && _shown[held] != tidyName(mine)) {
             _shown[held] = tidyName(mine);
             _changed();
+            // A pre-spelling account can supply its own original text later.
+            // Never infer it from another account's claim or a guessed hash.
+            final proof = _keys[id];
+            if (_usesTag(id, held) && config.taggedNames && !_readFailed && !_tagFrozen(id) &&
+                _freeBase(tidyName(mine)) && _names[held]?['id'] == id && TaggedNames.validProof(id, proof)) {
+              _tagged.claim(tidyName(mine), id, proof!);
+            }
           }
           // Souls and badges given while away, said until the app has shown them.
           final away = _unseenMessage(id);
@@ -1891,7 +2033,16 @@ class Handles {
           final mine = _nameOf[id];
           final nc = namesChain;
           final chain = nc == null || mine == null || moves?.frozen(id) != null ? null : await nc.said(id, mine, nameHeldSince(id));
-          tell({'dir': 'name', 'k': mine, 'n': ?(mine == null ? null : _shown[mine]), 'chain': ?chain});
+          final current = _nameOf[id];
+          final tagged = current != null && _usesTag(id, current);
+          final proved = current != null && (_pastPriority || _premiumOnly(current)) && TaggedNames.validProof(id, _keys[id]) && !_tagFrozen(id);
+          tell({
+            'dir': 'name', 'k': current,
+            'n': ?(current == null || tagged && !proved ? null : _shown[current]),
+            if (mine == current) 'chain': ?chain,
+            if (proved) 'tagged': tagged,
+            if (proved && tagged) 'alias': ?_aliasFor(id, current),
+          });
         case 'name-chain':
           // The name this install holds, put on the chain with its key's signature once it is old enough
           // (names_chain.dart): `{op: "claim", deadline, sig}`, answered `{ok, state: "waiting"}` or `{ok: false, err}`,
@@ -1917,6 +2068,26 @@ class Handles {
         case 'collectible':
           if ((_keys[id] ?? givenKey) == null) return err('Connect again, then try.');
           tell(collectible(id, place, said['name'], said['op']));
+        case 'premiumCheckout':
+          final handler = premiumCheckout;
+          final name = said['name'], expires = said['expires'], buyer = said['buyer'];
+          const no = {'dir': 'premiumCheckout', 'ok': false};
+          final now = _now().millisecondsSinceEpoch;
+          // Only the connection that proved its key to this directory may
+          // request a voucher. Do not trust a forwarded id or buyer override.
+          if (handler == null || !config.collectibles || !config.taggedNames || config.taggedVia ||
+              givenKey != null || !_here.containsKey(id) || name is! String || expires is! int || buyer is! String ||
+              !_checkoutMatches(id, name, expires, buyer, now) ||
+              !_holds.allow('checkout/$id', now, 12)) return tell(no);
+          try {
+            final answer = await handler(id, {'name': name, 'expires': expires, 'buyer': buyer});
+            if (answer['ok'] != true || !_checkoutMatches(id, name, expires, buyer, _now().millisecondsSinceEpoch)) {
+              return tell(no);
+            }
+            tell({...answer, 'dir': 'premiumCheckout'});
+          } catch (_) {
+            tell(no);
+          }
         case 'claim':
           // Takes a username for this install, giving up the one it had; refused as taken where another holds it.
           final name = said['name'];
@@ -1928,7 +2099,7 @@ class Handles {
           if (key == null) return err('Connect again, then try.');
           final k = nameKey(name);
           final held = _names[k];
-          if (_bareClosed && held?['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
+          if (_bareClosed && (held?['id'] != id || _usesTag(id, k))) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
           if (_holds.blocks(k, id, _now().millisecondsSinceEpoch) || held != null && held['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
           final before = _nameOf[id];
           if (before != null && before != k) {
@@ -1938,7 +2109,7 @@ class Handles {
             // claims of one free name both went through, and the one written over kept a hold that later deleted the
             // name from whoever claimed it next: audit of 2026-12-11, M16).
             final now = _names[k];
-            if (_bareClosed && now?['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
+            if (_bareClosed && (now?['id'] != id || _usesTag(id, k))) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'tagged'});
             if (_holds.blocks(k, id, _now().millisecondsSinceEpoch) || now != null && now['id'] != id) return tell({'dir': 'claim', 'name': tidyName(name), 'ok': false, 'err': 'taken'});
             // The name given up goes only where it is still this install's.
             if (_names[before]?['id'] == id) _names.remove(before);
@@ -1967,8 +2138,11 @@ class Handles {
           // Gives up this install's username: anyone may claim it from now on.
           final held = _nameOf[id];
           if (held != null) {
+            bool sealed() => _holds.at(held, _now().millisecondsSinceEpoch)?.buyer != null;
+            if (sealed()) return tell({'dir': 'release', 'ok': false, 'err': 'held'});
             final why = await _chainRelease(id, held, _keys[id] ?? givenKey, said['chain']);
             if (why != null) return tell({'dir': 'release', 'ok': false, 'err': why});
+            if (sealed() || _nameOf[id] != held) return tell({'dir': 'release', 'ok': false, 'err': 'held'});
           }
           final k = _nameOf.remove(id);
           if (k != null) {
@@ -1986,19 +2160,19 @@ class Handles {
           final name = said['name'];
           if (name is! String || !goodName(name)) return tell({'dir': 'whois', 'name': name, 'none': true});
           if (!mayLookUp(id)) return err('Too many lookups. Try again in a while.');
-          final found = _names[nameKey(name)];
+          final found = _resolveBare(name);
           if (found == null) return tell({'dir': 'whois', 'name': tidyName(name), 'none': true});
           // Looked up in words: the admin page can name its holder from now on, an install on an older app that never
           // says its own name too.
           learnName(name);
           // Its holder moved and two claim it (or a device on the account said "This wasn't me"): frozen, and said so
           // with every claim, until one gives it up.
-          final holder = found['id']!;
+          final holder = found.id;
           final frozen = moves?.frozen(holder);
           if (frozen != null) return tell(contestedWhois(tidyName(name), frozen));
           // Its holder came by it in a move: the move goes with it, so whoever had the old id learns of it.
           final came = moves?.cameBy(holder);
-          tell({'dir': 'whois', 'name': tidyName(name), 'id': holder, 'key': found['key'], 'move': ?came?.claims.single.json, if (namesChain?.knownOn(nameKey(name)) ?? false) 'chain': true});
+          tell({'dir': 'whois', 'name': tidyName(name), 'id': holder, 'key': found.key, 'move': ?came?.claims.single.json, if (namesChain?.knownOn(nameKey(name)) ?? false) 'chain': true});
         case 'badges':
           // Which of these verified a phone number by a texted code: the verified-number badge beside people in spaces
           // and circles. Only yes or no, never
@@ -2018,28 +2192,29 @@ class Handles {
           final ids = [for (final x in (said['ids'] is List ? said['ids'] as List : const []).take(badgesAtOnce)) if (x is String && x.length <= 128) x];
           final names = [for (final x in (said['names'] is List ? said['names'] as List : const []).take(badgesAtOnce)) if (x is String && goodName(x)) tidyName(x)];
           final premium = _premiumFor(id, givenKey ?? _keys[id], ids, names);
+          final publicIds = {for (final n in names.toSet()) n: _resolveBare(n)?.id};
           final badgeId = said['badgeId'];
           tell({
             'dir': 'badges',
             if (badgeId is int && badgeId > 0) 'badgeId': badgeId,
             if (premium.isNotEmpty) 'premium': premium,
             'ids': [for (final x in ids) if (phoneKeyOf(x) != null) x],
-            'names': [for (final n in names) if (_names[nameKey(n)] case final found? when found['id'] is String && phoneKeyOf(found['id'] as String) != null) n],
+            'names': [for (final n in names) if (publicIds[n] case final String holder when phoneKeyOf(holder) != null) n],
             // The special badges the admin gave (souls are each person's own and not told to others).
             // The one each shows beside their name.
             if (ids.any((x) => showcaseOf(x) != null)) 'show': {for (final x in ids) if (showcaseOf(x) case final String b) x: b},
-            if (names.any((n) => _names[nameKey(n)]?['id'] is String && showcaseOf(_names[nameKey(n)]!['id']!) != null))
+            if (publicIds.values.whereType<String>().any((x) => showcaseOf(x) != null))
               'showNames': {
                 for (final n in names)
-                  if (_names[nameKey(n)]?['id'] case final String holder)
+                  if (publicIds[n] case final String holder)
                     if (showcaseOf(holder) case final String b) n: b,
               },
             // Each said only where someone asked of has one.
             if (ids.any((x) => _special[x]?.isNotEmpty ?? false)) 'special': {for (final x in ids) if (_special[x]?.isNotEmpty ?? false) x: _special[x]},
-            if (names.any((n) => _special[_names[nameKey(n)]?['id']]?.isNotEmpty ?? false))
+            if (publicIds.values.any((x) => _special[x]?.isNotEmpty ?? false))
               'specialNames': {
                 for (final n in names)
-                  if (_names[nameKey(n)]?['id'] case final String holder when _special[holder]?.isNotEmpty ?? false) n: _special[holder],
+                  if (publicIds[n] case final String holder when _special[holder]?.isNotEmpty ?? false) n: _special[holder],
               },
           });
         case 'souls?':
@@ -2416,11 +2591,9 @@ class Handles {
   String? provedKey(String id) => _keys[id];
 
   ({String id, String key})? holder(String name) {
-    if (!goodName(name)) return null;
-    final found = _names[nameKey(name)];
-    final id = found?['id'], key = found?['key'];
-    if (id != null && moves?.frozen(id) != null) return null;
-    return id == null || key == null ? null : (id: id, key: key);
+    final found = _resolveBare(name);
+    if (found == null || moves?.frozen(found.id) != null) return null;
+    return found;
   }
 
   /// `whois` for [name], frozen by the contested move [e]: `contested`, the old id, each claim's new id and key (`claims`,
@@ -2583,7 +2756,11 @@ class Handles {
   }
 
   /// The install that holds [name] as its username, or null (accounts.dart: signing in by username).
-  String? holderOf(String name) => goodName(name) ? (_names[nameKey(name)]?['id']) : null;
+  String? holderOf(String name) {
+    if (name.length > 128) return null;
+    if (name.contains('#')) return _resolveTag(tidyName(name))?.id;
+    return _resolveBare(name)?.id;
+  }
 
   /// The listed installs with a link whose handle hashes to [k], a phone number's never among them.
   Iterable<String> _listedHolders(String k) sync* {

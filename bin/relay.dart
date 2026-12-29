@@ -28,6 +28,7 @@ import 'package:ghost_relay/market.dart';
 import 'package:ghost_relay/moves.dart';
 import 'package:ghost_relay/names_chain.dart';
 import 'package:ghost_relay/premium_names.dart';
+import 'package:ghost_relay/premium_checkout.dart';
 import 'package:ghost_relay/chain_pass.dart';
 import 'package:ghost_relay/hop.dart';
 import 'package:ghost_relay/hop_link.dart';
@@ -528,6 +529,11 @@ Future<void> _main(List<String> args) async {
         stderr.writeln('relay: premium usernames hidden until the pinned registry and finalized RPCs agree');
       }
     });
+    if ((env['GHOST_COLLECTIBLE_ISSUER'] ?? '').isNotEmpty) {
+      final issuer = PremiumCheckout.from(handles, handles.premiumNames!, env);
+      if (issuer == null) throw StateError('Invalid username issuer credential');
+      handles.premiumCheckout = issuer.issue;
+    }
   } else if ((env['GHOST_COLLECTIBLE_CONTRACT'] ?? '').isNotEmpty) {
     stderr.writeln('relay: premium username checks disabled. Check both deployment addresses, first block and RPC hosts.');
   }

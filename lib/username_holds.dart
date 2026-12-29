@@ -13,7 +13,7 @@ class UsernameHolds {
   static const lifetime = Duration(minutes: 10);
   static const _capacity = 2048;
   final KeptWhole? _store;
-  final _holds = <String, ({String id, int expires})>{};
+  final _holds = <String, ({String id, int expires, String? buyer})>{};
   final _attempts = <String, List<int>>{};
   bool broken = false;
 
@@ -26,12 +26,17 @@ class UsernameHolds {
       for (final e in entries.entries) {
         final entry = e.value as Map;
         final expires = entry['expires'] as int;
+        final buyer = entry['buyer'] as String?;
+        if (entry.containsKey('buyer') && !validBuyer(buyer)) {
+          throw const FormatException();
+        }
         if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(e.key as String))
           throw const FormatException();
         if (expires > now)
           _holds[e.key as String] = (
             id: entry['id'] as String,
             expires: expires,
+            buyer: buyer,
           );
       }
     } catch (_) {
@@ -43,7 +48,11 @@ class UsernameHolds {
   bool _save() =>
       _store?.now({
         for (final e in _holds.entries)
-          e.key: {'id': e.value.id, 'expires': e.value.expires},
+          e.key: {
+            'id': e.value.id,
+            'expires': e.value.expires,
+            'buyer': ?e.value.buyer,
+          },
       }) ??
       true;
 
@@ -66,7 +75,7 @@ class UsernameHolds {
     return true;
   }
 
-  ({String id, int expires})? at(String key, int now) {
+  ({String id, int expires, String? buyer})? at(String key, int now) {
     final hold = _holds[key];
     return hold == null || hold.expires <= now ? null : hold;
   }
@@ -88,15 +97,39 @@ class UsernameHolds {
         !allow('id/$id', now, 3) ||
         (place.isNotEmpty && !allow('from/$place', now, 12)))
       return 'limit';
-    _holds[key] = (id: id, expires: now + lifetime.inMilliseconds);
+    _holds[key] = (id: id, expires: now + lifetime.inMilliseconds, buyer: null);
     if (_save()) return null;
     _holds.remove(key);
     return 'down';
   }
 
+  static bool validBuyer(String? buyer) =>
+      buyer != null &&
+      buyer.length == 42 &&
+      RegExp(r'^0x[0-9a-f]{40}$').hasMatch(buyer) &&
+      buyer != '0x${'0' * 40}';
+
+  /// Once a voucher can exist, its hold stays locked to this buyer until
+  /// the original expiry. An interrupted request can retry the same checkout.
+  bool seal(String key, String id, int expires, String buyer, int now) {
+    final hold = at(key, now);
+    if (broken ||
+        hold == null ||
+        hold.id != id ||
+        hold.expires != expires ||
+        !validBuyer(buyer))
+      return false;
+    if (hold.buyer != null) return hold.buyer == buyer;
+    _holds[key] = (id: id, expires: expires, buyer: buyer);
+    if (_save()) return true;
+    _holds[key] = hold;
+    return false;
+  }
+
   bool cancel(String key, String id) {
     final hold = _holds[key];
-    if (broken || hold == null || hold.id != id) return false;
+    if (broken || hold == null || hold.id != id || hold.buyer != null)
+      return false;
     _holds.remove(key);
     if (_save()) return true;
     _holds[key] = hold;

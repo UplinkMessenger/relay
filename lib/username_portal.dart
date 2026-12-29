@@ -13,7 +13,7 @@ class UsernamePortal {
   final DateTime Function() now;
   final _random = Random.secure();
   final _issued = <String, CheckoutProof>{};
-  static const network = 10143;
+  static const network = 143;
   static const origin = 'https://uplinkmessenger.com';
 
   CheckoutProof? issue(String name, String wallet, String action) {

@@ -25,6 +25,12 @@ void main() {
     adminNames: ['ops'],
     trustedNames: ['Publisher'],
   );
+  const afterDeadline = HandlesConfig(
+    taggedNames: true,
+    registrationStart: 1000,
+    adminNames: ['ops'],
+    trustedNames: ['Publisher'],
+  );
   late Install alice, bob;
   late Handles h;
   setUp(() {
@@ -186,23 +192,32 @@ void main() {
       await h.said(bob.id, {'dir': 'claim', 'name': 'Publisher'});
       final since = h.nameHeldSince(alice.id);
       reopen(directory);
+      // Enabling free names alone must never rename existing accounts.
+      expect((await ask(alice, 'mine'))['err'], 'none');
+      expect(h.holder('Maya')?.id, alice.id);
+      reopen(directory, config: afterDeadline);
       expect((await ask(alice, 'mine'))['name'], 'maya#9999');
       expect((await ask(bob, 'mine'))['err'], 'none');
       expect((await ask(bob, 'lookup', 'maya#9999'))['id'], alice.id);
-      expect(h.holder('Maya')?.id, alice.id);
+      expect(h.holder('Maya'), isNull);
+      expect(h.holderOf('maya#9999'), alice.id);
+      expect(h.ownsName(alice.id, 'maya'), true);
       expect(h.holder('publisher')?.id, bob.id);
       expect(h.nameHeldSince(alice.id), since);
       expect(h.names, 2);
       await h.said(alice.id, {'dir': 'release'});
       expect((await ask(alice, 'mine'))['name'], 'maya#9999');
-      await h.said(alice.id, {'dir': 'claim', 'name': 'Maya'});
+      Map? reclaimed;
+      await h.said(alice.id, {'dir': 'claim', 'name': 'Maya'}, (m) => reclaimed = m);
+      expect(reclaimed?['err'], 'tagged');
       reopen(directory);
       expect((await ask(alice, 'mine'))['name'], 'maya#9999');
       await h.said(alice.id, {'dir': 'forget'});
       reopen(directory);
       expect((await ask(alice, 'mine'))['err'], 'none');
       expect((await ask(bob, 'lookup', 'maya#9999'))['err'], 'none');
-      expect(h.holder('maya')?.id, alice.id);
+      expect(h.holder('maya'), isNull);
+      expect(h.holderOf('maya#9999'), isNull);
     },
   );
 
@@ -213,10 +228,13 @@ void main() {
       reopen(directory, config: const HandlesConfig());
       await h.said(alice.id, {'dir': 'claim', 'name': 'Maya'});
       h.forgetShownForTest(alice.id);
-      reopen(directory);
+      reopen(directory, config: afterDeadline);
       expect((await ask(alice, 'mine'))['err'], 'none');
+      expect((await ask(alice, 'claim', 'other'))['err'], 'unavailable');
       expect((await ask(alice, 'claim', 'Maya'))['name'], 'maya#9999');
-      expect(h.holder('maya')?.id, alice.id);
+      expect(h.holder('maya'), isNull);
+      expect(h.ownsName(alice.id, 'maya'), true);
+      expect(h.holderOf('maya#9999'), alice.id);
       expect((await ask(bob, 'claim', 'Maya'))['name'], 'maya#0001');
       expect(h.ownsName(bob.id, 'maya'), false);
     },

@@ -17,6 +17,7 @@ class TaggedNames {
           : KeptLog(File('${data.path}/tagged-names.log'));
 
   static const _version = '@tagged-v1';
+  static const _cutover = '@legacy-tagged-at';
   static const _count = 9999;
   final KeptLog? _store;
   final Random _random;
@@ -24,7 +25,11 @@ class TaggedNames {
   final _mine = <String, String>{};
   final _retired = <String>{};
   bool broken = false;
-  bool _migrated = false;
+  int? _migratedAt;
+
+  /// The activation deadline, committed with the complete first assignment.
+  /// A restart or a clock rollback must never restore the old public aliases.
+  int? get migratedAt => _migratedAt;
 
   /// Compare the compressed key proved at sign-in to the authenticated hub id.
   /// Forwarded claims go through the same check as local ones.
@@ -61,6 +66,11 @@ class TaggedNames {
       final index = store.load(strict: true);
       if (store.needsSnapshot || index.remove(_version) != 1)
         throw const FormatException();
+      if (index.containsKey(_cutover)) {
+        final at = index.remove(_cutover) as int;
+        if (at <= 0) throw const FormatException();
+        _migratedAt = at;
+      }
       for (final entry in index.entries) {
         if (baseOf(entry.key) == null) throw const FormatException();
         if (entry.value == 'retired') {
@@ -75,7 +85,6 @@ class TaggedNames {
         _owners[entry.key] = (id: id, key: key);
         _mine[id] = entry.key;
       }
-      _migrated = true;
     } catch (_) {
       // Never repair a partial index by silently reassigning somebody's tag.
       broken = true;
@@ -85,16 +94,19 @@ class TaggedNames {
     }
   }
 
-  /// The marker is written last. A restart never recreates aliases removed by
-  /// forget, and a torn migration cannot open a second, competing namespace.
-  void migrate(Iterable<({String name, String id, String key})> original) {
-    if (broken || _migrated) return;
+  /// Commit the marker and all aliases in one replacement, including when
+  /// new accounts have already claimed tags during the priority interval.
+  void migrate(
+    int deadline,
+    Iterable<({String name, String id, String key})> original,
+  ) {
+    if (broken || _migratedAt != null) return;
     for (final row in original) {
       if (_mine.containsKey(row.id) || !validProof(row.id, row.key)) continue;
       _assign(row.name, row.id, row.key);
     }
-    _store?.set(_version, 1);
-    _migrated = _flush();
+    _migratedAt = deadline;
+    _flush(compact: true);
   }
 
   /// Callers validate the base and proof first. Repeating a request returns
@@ -104,7 +116,9 @@ class TaggedNames {
     final held = _mine[id];
     if (held != null) return baseOf(held) == base ? held : null;
     final assigned = _assign(base, id, key);
-    return assigned != null && _flush() ? assigned : null;
+    if (assigned == null) return null;
+    _store?.set(_version, 1);
+    return _flush() ? assigned : null;
   }
 
   String? _assign(String base, String id, String key) {
@@ -161,10 +175,12 @@ class TaggedNames {
     final store = _store;
     if (store == null) return true;
     final saved = store.flushNow(
-      standing: _owners.length + _retired.length + 1,
+      standing:
+          _owners.length + _retired.length + (_migratedAt == null ? 1 : 2),
       compact: compact,
       all: () => {
         _version: 1,
+        _cutover: ?_migratedAt,
         for (final retired in _retired) retired: 'retired',
         for (final e in _owners.entries)
           e.key: {'id': e.value.id, 'key': e.value.key},

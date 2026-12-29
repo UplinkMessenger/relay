@@ -21,6 +21,7 @@ void main() {
       'name': name,
     });
     expect(issued['ok'], true);
+    expect(issued['chainId'], 143);
     final proof = CheckoutProof(
       signedName ?? name,
       wallet,

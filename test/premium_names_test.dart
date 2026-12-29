@@ -16,7 +16,7 @@ const _directory = '0x2222222222222222222222222222222222222222';
 const _usdc = '0x754704bc059f8c67012fed69bc8a327a5aafb603';
 const _config = {
   'GHOST_COLLECTIBLE_CONTRACT': _collection,
-  'GHOST_NAMES_CHAIN_CONTRACT': _directory,
+  'GHOST_COLLECTIBLE_DIRECTORY': _directory,
   'GHOST_COLLECTIBLE_FROM_BLOCK': '700',
   'GHOST_COLLECTIBLE_RPC': 'https://a.invalid,https://b.invalid',
 };
@@ -252,6 +252,7 @@ void main() {
   test('mint alone, unbinding, transfers, rebinding and retirement', () async {
     chain.bind('maya', null, transfer: true);
     await premium.tick();
+    expect(premium.issued(maya), isTrue);
     expect(premium.holder(maya), isNull);
     chain.head++;
     chain.bind('maya', alice.id);
@@ -393,6 +394,7 @@ void main() {
     expect(saved, isNot(contains(alice.id)));
     expect(saved, isNot(contains('3' * 40)));
     final restarted = chain.reader(dir);
+    expect(restarted.issued(maya), isTrue);
     expect(restarted.holder(maya), isNull);
     await restarted.tick();
     expect(restarted.holder(maya), alice.id);

@@ -56,6 +56,7 @@ class ChainPass {
     'debug_traceTransaction',
     'eth_getTransactionCount',
     'eth_getBlockByNumber',
+    'eth_gasPrice',
     'eth_maxPriorityFeePerGas',
     'eth_estimateGas',
     'eth_sendRawTransaction',
