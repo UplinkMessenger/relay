@@ -87,6 +87,65 @@ void main() {
   }
 
   test(
+    'an older phone keeps its proof after another device disconnects and a hold expires',
+    () async {
+      now = launch;
+      open(secondary: true);
+      final phone = Install();
+      late Map reply;
+      void mobile(Map<String, Object?> answer) => reply = answer;
+      void desktop(Map<String, Object?> answer) {}
+      h.came(phone.id, mobile, key: phone.key);
+      final name = 'secondary';
+      final initial = h.collectible(phone.id, '', name, 'reserve');
+      h.came(phone.id, desktop, key: phone.key);
+      h.went(phone.id, desktop);
+      now = DateTime.fromMillisecondsSinceEpoch(
+        initial['expires'] as int,
+        isUtc: true,
+      );
+      await h.said(phone.id, {
+        'dir': 'collectible',
+        'op': 'lookup',
+        'name': name,
+      }, mobile);
+      expect(reply['status'], 'available');
+      expect(h.collectible(null, '', name, 'lookup')['status'], 'priority');
+      final renewed = h.collectible(phone.id, '', name, 'reserve');
+      expect(renewed['status'], 'held');
+      await h.said(phone.id, {
+        'dir': 'displayAs',
+        'op': 'list',
+        'displayId': 2,
+      }, mobile);
+      expect(reply['ok'], true);
+      var calls = 0;
+      h.premiumCheckout = (id, data) async {
+        calls++;
+        return {'ok': true};
+      };
+      final frame = {
+        'dir': 'premiumCheckout',
+        'name': name,
+        'buyer': buyer,
+        'expires': renewed['expires'],
+      };
+      await h.said(phone.id, frame, mobile);
+      expect(reply['ok'], true);
+      h.went(phone.id, mobile);
+      await h.said(phone.id, frame, mobile);
+      expect(reply['ok'], false);
+      expect(calls, 1);
+      await h.said(phone.id, {
+        'dir': 'displayAs',
+        'op': 'list',
+        'displayId': 3,
+      }, mobile);
+      expect(reply['ok'], false);
+    },
+  );
+
+  test(
     'early secondary claims belong to signed-in users and preserve original names',
     () async {
       expect((await ask(alice, 'claim', name: 'maya'))['ok'], true);

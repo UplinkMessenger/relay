@@ -128,6 +128,17 @@ class Handles {
   final Map<String, String> _keys = {};
   final Map<String, int> _conns = {};
 
+  // _here is just the last destination for unsolicited updates. That device
+  // can leave while another authenticated device is still checking out.
+  final _usernameDevices = <String, Set<void Function(Map<String, Object?>)>>{};
+
+  String? _usernameKey(String id, [void Function(Map<String, Object?>)? connection]) {
+    final devices = _usernameDevices[id];
+    if (devices == null || devices.isEmpty) return null;
+    if (connection != null && _readBases.containsKey(connection) && !devices.contains(connection)) return null;
+    return _keys[id];
+  }
+
   /// When each identity looked someone up, so the usernames cannot be walked through. An account's devices sign in as
   /// one identity, so its devices share the [lookupsAnHour] (the app holds what it looks up of its own accord, the name
   /// watch's lookups and the friend requests' checks, to a quarter of them, shared out among the account's devices:
@@ -1358,7 +1369,7 @@ class Handles {
 
   bool _canClaimSecondary(String? id, String? forwardedKey) =>
       config.secondaryClaims && !config.taggedVia && id != null && !_tagFrozen(id) &&
-      TaggedNames.validProof(id, forwardedKey ?? (_here.containsKey(id) ? _keys[id] : null));
+      TaggedNames.validProof(id, forwardedKey ?? _usernameKey(id));
 
   /// The public portal gets only availability. A proved connection supplies
   /// the identity for an in-app lookup, reservation or cancellation.
@@ -1959,7 +1970,10 @@ class Handles {
     _readBases[tell] = {};
     _here[id] = tell;
     _conns[id] = (_conns[id] ?? 0) + 1;
-    if (key != null) _keys[id] = base64Encode(key);
+    if (key != null) {
+      _keys[id] = base64Encode(key);
+      (_usernameDevices[id] ??= {}).add(tell);
+    }
   }
 
   /// The hub says the connection [tell] of [id] has closed.
@@ -1972,6 +1986,8 @@ class Handles {
       if (conns.isEmpty) _adminConns.remove(id);
     }
     _readBases.remove(tell);
+    _usernameDevices[id]?.remove(tell);
+    if (_usernameDevices[id]?.isEmpty ?? false) _usernameDevices.remove(id);
     _syncWatch[id]?.remove(tell);
     if (_syncWatch[id]?.isEmpty ?? false) _syncWatch.remove(id);
     if (identical(_here[id], tell)) _here.remove(id);
@@ -1980,6 +1996,7 @@ class Handles {
       _conns[id] = left;
     } else {
       _conns.remove(id);
+      _usernameDevices.remove(id);
       _keys.remove(id);
     }
   }
@@ -2131,10 +2148,10 @@ class Handles {
         case 'tagged':
           tell(_taggedAnswer(id, givenKey ?? _keys[id], place, said['name'], said['op']));
         case 'collectible':
-          if ((_keys[id] ?? givenKey) == null) return err('Connect again, then try.');
+          if (_usernameKey(id, tell) == null) return err('Connect again, then try.');
           tell(collectible(id, place, said['name'], said['op']));
         case 'displayAs':
-          tell(_displayAnswer(id, givenKey ?? (_here.containsKey(id) ? _keys[id] : null), said));
+          tell(_displayAnswer(id, givenKey ?? _usernameKey(id, tell), said));
         case 'premiumCheckout':
           final handler = premiumCheckout;
           final name = said['name'], expires = said['expires'], buyer = said['buyer'];
@@ -2143,7 +2160,7 @@ class Handles {
           // Only the connection that proved its key to this directory may
           // request a voucher. Do not trust a forwarded id or buyer override.
           if (handler == null || !config.collectibles || !config.taggedNames || config.taggedVia ||
-              givenKey != null || !_here.containsKey(id) || name is! String || expires is! int || buyer is! String ||
+              givenKey != null || _usernameKey(id, tell) == null || name is! String || expires is! int || buyer is! String ||
               !_checkoutMatches(id, name, expires, buyer, now) ||
               !_holds.allow('checkout/$id', now, 12)) return tell(no);
           try {
