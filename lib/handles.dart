@@ -2261,9 +2261,23 @@ class Handles {
           final premium = _premiumFor(id, givenKey ?? _keys[id], ids, names);
           final publicIds = {for (final n in names.toSet()) n: _resolveBare(n)?.id};
           final badgeId = said['badgeId'];
+          // Public profiles expose only the single chosen handle, never the
+          // rest of the private picker or any unbound spelling.
+          final displayId = said['displayId'];
+          final display = <String, String>{};
+          if (displayId is int && displayId > 0 && !_readFailed && !_tagged.broken &&
+              !_tagFrozen(id) && TaggedNames.validProof(id, givenKey ?? _keys[id])) {
+            for (final who in ids.toSet()) {
+              final chosen = _displayAs[who];
+              if (chosen != null && !_tagFrozen(who) && _freeBase(chosen) &&
+                  premiumNames?.holder(nameKey(chosen)) == who) display[who] = chosen;
+            }
+          }
           tell({
             'dir': 'badges',
             if (badgeId is int && badgeId > 0) 'badgeId': badgeId,
+            if (displayId is int && displayId > 0) 'displayId': displayId,
+            if (display.isNotEmpty) 'display': display,
             if (premium.isNotEmpty) 'premium': premium,
             'ids': [for (final x in ids) if (phoneKeyOf(x) != null) x],
             'names': [for (final n in names) if (publicIds[n] case final String holder when phoneKeyOf(holder) != null) n],

@@ -207,6 +207,22 @@ void main() {
       expect((await display(bob, 'set', name))['ok'], false);
       expect((await display(alice, 'add', name))['selected'], '');
       expect((await display(alice, 'set', name))['selected'], name);
+      Future<Map> publicNames() async {
+        late Map result;
+        await h.said(bob.id, {
+          'dir': 'badges',
+          'ids': [alice.id],
+          'names': [],
+          'displayId': 91,
+        }, (reply) => result = reply);
+        expect(result['displayId'], 91);
+        return result['display'] as Map? ?? {};
+      }
+
+      chain.bindings[Handles.nameKey('another')] = alice.id;
+      await display(alice, 'add', 'another');
+      expect(await publicNames(), {alice.id: name});
+      chain.bindings.remove(Handles.nameKey('another'));
       expect((await display(bob, 'list'))['names'], isEmpty);
       h.save();
       open();
@@ -217,6 +233,7 @@ void main() {
       expect((await display(alice, 'set', ''))['selected'], '');
       expect((await display(alice, 'set', name))['selected'], name);
       chain.bindings[hash] = bob.id;
+      expect(await publicNames(), isEmpty);
       expect((await display(alice, 'list'))['selected'], '');
       expect((await display(alice, 'list'))['names'], isEmpty);
       expect((await display(alice, 'set', name))['ok'], false);

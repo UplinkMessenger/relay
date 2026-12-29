@@ -422,7 +422,8 @@ Use `{"dir":"displayAs","op":"list","displayId":1}` on an authenticated connecti
 linked choices. Pass `op:"add"` with a canonical `name` after binding to remember it without selecting it.
 Use `op:"set"` with a linked name to select it or an empty string to restore the original. Responses echo
 the request number and include the authenticated ID, selected spelling and linked names. Only the account
-may read this list. The directory keeps up to 32 spellings per account in handles.json for this picker and
+may read this list. A signed-in profile viewer can request the selected public spelling for visible IDs by
+including a positive `displayId` in a badges batch. The directory omits stale or unbound selections. The directory keeps up to 32 spellings per account in handles.json for this picker and
 checks the current finalized binding on every read and write. A display choice never changes routing,
 sign-in, admin access or the primary record. Forgetting the account clears its choices.
 
