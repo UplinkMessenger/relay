@@ -1,8 +1,8 @@
 /// Wire format shared with the standalone relay (market_team_protocol.dart).
 /// All addresses in signed messages and approval JSON are lower-case.
 abstract final class TeamProtocol {
-  static const chain = 10143;
-  static const contract = '0xd6748b835132fb58c0cbf7f154bb92f930cd35af';
+  static const chain = 143;
+  static const contract = '0x5fc4b51cc62a1dd3c6c9d3f69b1703bbf2be659f';
   static const call = '0xa5de3619'; // admins() -> (chainId, address[])
   static const header = 'x-uplink-review';
   static const lifetime = Duration(minutes: 30);

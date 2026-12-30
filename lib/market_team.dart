@@ -9,17 +9,29 @@ import 'secp256k1.dart';
 /// covers the request, timestamp and body. Publication requires a second,
 /// package-specific wallet signature. No password or username grants access.
 class MarketTeam {
-  MarketTeam({NamesChainRpc? rpc}) : _rpc = rpc ?? RpcNamesChain(['https://testnet-rpc.monad.xyz']);
+  MarketTeam({NamesChainRpc? rpc, NamesChainRpc? witness})
+      : _providers = rpc == null
+            ? [RpcNamesChain(['https://rpc.monad.xyz']), RpcNamesChain(['https://rpc2.monad.xyz'])]
+            : [rpc, ?witness];
 
-  final NamesChainRpc _rpc;
+  final List<NamesChainRpc> _providers;
   Future<List<String>>? _reading;
 
   // Share concurrent reads (e.g. screenshots), never cache a grant across requests.
   Future<List<String>> _admins() => _reading ??= _read().whenComplete(() => _reading = null);
 
   Future<List<String>> _read() async {
-    final result = await _rpc.call('0x${'0' * 40}', TeamProtocol.contract, Eip712.unhex(TeamProtocol.call)).timeout(const Duration(seconds: 6));
-    return TeamProtocol.decode(result.data ?? '');
+    final answers = await Future.wait([
+      for (final provider in _providers)
+        provider.call('0x${'0' * 40}', TeamProtocol.contract, Eip712.unhex(TeamProtocol.call)),
+    ]).timeout(const Duration(seconds: 6));
+    final roster = TeamProtocol.decode(answers.first.data ?? '');
+    for (final answer in answers.skip(1)) {
+      if (TeamProtocol.decode(answer.data ?? '').join() != roster.join()) {
+        throw const FormatException('Team Uplink providers disagree');
+      }
+    }
+    return roster;
   }
 
   String? recover(String words, String signature) {

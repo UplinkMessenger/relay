@@ -895,7 +895,7 @@ void main() {
     final secret = [...List.filled(31, 0), 1];
     final wallet = Secp256k1.addressOfScalar(secret);
     String word(int n) => n.toRadixString(16).padLeft(64, '0');
-    var roster = '0x${word(10143)}${word(64)}${word(1)}${wallet.substring(2).padLeft(64, '0')}';
+    var roster = '0x${word(143)}${word(64)}${word(1)}${wallet.substring(2).padLeft(64, '0')}';
     await boot(team: MarketTeam(rpc: RpcNamesChain(['fixture'], post: (_, request) async {
       expect(request['method'], 'eth_call');
       expect((request['params'] as List).first['to'], TeamProtocol.contract);
@@ -904,23 +904,37 @@ void main() {
     String sign(String words) => Eip712.hex0x(Secp256k1.signDigest(secret, Secp256k1.personalHash(utf8.encode(words))));
     final at = now.millisecondsSinceEpoch;
     final headers = {TeamProtocol.header: '$at.${sign(TeamProtocol.access(matt.keyB64, at))}'};
+    final checked = MarketTeam(
+      rpc: RpcNamesChain(['first'], post: (_, request) async => {'result': roster}),
+      witness: RpcNamesChain(['second'], post: (_, request) async => {'result': '0x${word(143)}${word(64)}${word(0)}'}),
+    );
+    await expectLater(checked.authorize(matt.keyB64, headers[TeamProtocol.header]!, at), throwsFormatException);
+    String old(String words) => words.replaceFirst(
+      'Chain 143\nTeam 0x5fc4b51cc62a1dd3c6c9d3f69b1703bbf2be659f',
+      'Chain 10143\nTeam 0xd6748b835132fb58c0cbf7f154bb92f930cd35af',
+    );
+    final oldProof = {TeamProtocol.header: '$at.${sign(old(TeamProtocol.access(matt.keyB64, at)))}'};
     final package = packOf(), sha = shaOf(package);
     final sid = (await submit(maya, package)).json['submission']['sid'];
     adminAt[matt.id] = now;
     expect((await call('GET', '/market/review', as: matt)).status, 403);
     expect((await call('GET', '/market/review', as: sam, headers: headers)).status, 403);
+    expect((await call('GET', '/market/review', as: matt, headers: oldProof)).status, 403);
     expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 200);
-    Future<Answer> publish(String signedHash) => call('POST', '/market/review/$sid', as: matt, headers: headers, json: {
+    Future<Answer> publish(String signedHash, {bool legacy = false}) => call('POST', '/market/review/$sid', as: matt, headers: headers, json: {
       'decision': 'approve', 'approval': {'v': 2, 'plugin': 'mybills', 'version': '1.0.0', 'key': wallet, 'at': at,
-        'sha256': sha, 'sig': sign(TeamProtocol.approve('mybills', '1.0.0', signedHash))},
+        'sha256': sha, 'sig': sign(legacy ? old(TeamProtocol.approve('mybills', '1.0.0', signedHash)) : TeamProtocol.approve('mybills', '1.0.0', signedHash))},
     });
     expect((await publish('0' * 64)).error, 'bad_approval');
+    expect((await publish(sha, legacy: true)).error, 'bad_approval');
     expect((await publish(sha)).status, 200);
     expect((await call('GET', '/market/catalog')).json['plugins'].single['approval']['key'], wallet);
     now = now.add(const Duration(minutes: 31));
     expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 403);
     now = now.subtract(const Duration(minutes: 30));
-    roster = '0x${word(10143)}${word(64)}${word(0)}';
+    roster = '0x${word(10143)}${word(64)}${word(1)}${wallet.substring(2).padLeft(64, '0')}';
+    expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 503);
+    roster = '0x${word(143)}${word(64)}${word(0)}';
     expect((await call('GET', '/market/review', as: matt, headers: headers)).status, 403);
     expect((await call('GET', '/market/submissions/$sid/package', as: matt, headers: headers)).status, 403);
     expect((await call('POST', '/market/plugins/mybills/listing', as: matt, headers: headers, json: {'listed': false})).status, 403);
