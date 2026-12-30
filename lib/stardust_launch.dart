@@ -54,7 +54,12 @@ extension LaunchClaims on StardustV2 {
 
   // Stable per slot even on recovery from a stale backup. The bridge permits
   // at most one redemption of that id. Ids contain no user data.
-  String _slot(int index) => Eip712.hex0x(keccak256(utf8.encode('${StardustLaunch.source}|$_scanOf|$index')));
+  String _slot(int index) {
+    // The token and award program survive the bridge rotation. Existing slots
+    // must keep their original IDs. The new signing domain still uses the new bridge.
+    final source = _replacement ? '143|${StardustPilot.token}|${StardustPilot.bridge}' : _scanOf;
+    return Eip712.hex0x(keccak256(utf8.encode('${StardustLaunch.source}|$source|$index')));
+  }
 
   void freezeLaunch(String id) {
     for (final m in _mints.values) {

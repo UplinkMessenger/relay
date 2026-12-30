@@ -14,6 +14,9 @@ class StardustPilot {
   static const usdc = '0x754704bc059f8c67012fed69bc8a327a5aafb603';
   static const treasury = '0xbeb2836305ef8a5d8968200e344c8cc709252a45';
   static const guardian = '0x52f6207ef126f73cd4cd0d490d7413a99aff68a8';
+  // Replacement is usable only after the token reports it as the active minter.
+  static const replacement = '0x7d7e02571e4d9e83592de7c1ed397de2dceda25e';
+  static const replacementHash = '0xa422030931fd13ab37c12c3a73287437818b1ac9bf869754aa4b386fc9161db5';
   static const amount = 50000;
   static final units = BigInt.from(amount) * StardustV2.unit;
   static final rewardUnits = BigInt.from(500000) * StardustV2.unit;
@@ -373,35 +376,36 @@ class _RewardBudget {
   final int at;
   final BigInt remaining;
 
-  BigInt available(int now) {
+  BigInt available(int now, BigInt limit) {
     final elapsed = BigInt.from(max(0, now - at));
-    final refill = StardustPilot.rewardUnits * elapsed ~/ BigInt.from(Duration.millisecondsPerDay);
+    final refill = limit * elapsed ~/ BigInt.from(Duration.millisecondsPerDay);
     final next = remaining + refill;
-    return next < StardustPilot.rewardUnits ? next : StardustPilot.rewardUnits;
+    return next < limit ? next : limit;
   }
 
   Map<String, Object?> json() => {'at': at, 'baseUnits': remaining.toString()};
 
-  factory _RewardBudget.read(Map j) {
+  factory _RewardBudget.read(Map j, BigInt limit) {
     final b = _RewardBudget(j['at'] as int, BigInt.parse(j['baseUnits'] as String));
-    if (b.at < 0 || b.remaining < BigInt.zero || b.remaining > StardustPilot.rewardUnits) throw const FormatException('Invalid reward budget');
+    if (b.at < 0 || b.remaining < BigInt.zero || b.remaining > limit) throw const FormatException('Invalid reward budget');
     return b;
   }
 }
 
 extension _Inventory on StardustV2 {
   void _loadPilot(Map j, Iterable<_Mint> mints) {
-    if (j['rewardBudget'] != null) _rewardBudget = _RewardBudget.read(j['rewardBudget'] as Map);
+    if (j['rewardBudget'] != null) _rewardBudget = _RewardBudget.read(j['rewardBudget'] as Map, _rewardLimit);
     if (config.chainId == 143 && mints.any((m) => m.key == StardustPilot.id || m.id == StardustPilot.id || m.ids.contains(StardustPilot.id))) {
       throw const FormatException('Reserved pilot voucher in reward ledger');
     }
     if (!j.containsKey('salePilot')) return;
     final history = j['salePilot'] as List;
-    if (config.chainId != 143 || config.token != StardustPilot.token || config.bridge != StardustPilot.bridge || history.isEmpty) {
+    if (config.chainId != 143 || config.token != StardustPilot.token || (config.bridge != StardustPilot.bridge && !_replacement) || history.isEmpty) {
       throw const FormatException('Invalid inventory deployment');
     }
     for (final row in history) {
       final a = _PilotAttempt.read(row as Map);
+      if (_replacement && a.claimedBlock == null) throw const FormatException('Unreconciled outgoing pilot');
       final prior = _pilotHistory.lastOrNull;
       if (prior != null &&
           (prior.claimedBlock != null || a.time <= prior.deadline || a.month < prior.month || a.month == prior.month && a.approval != prior.approval)) {

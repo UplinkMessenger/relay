@@ -499,6 +499,17 @@ Future<void> _main(List<String> args) async {
               return total + BigInt.from(n);
             }),
           ) : null,
+          reserve: mainnetStardust ? StardustReserve.from(
+            env,
+            rpc: RpcChain(v2Config.rpc),
+            safeOwners: usernameSafeOwners,
+            // Balances already include bound and held buckets. Do not net
+            // debts against other users' credits. Locks are still separate.
+            outstanding: () => handles.balances.values.fold(locks!.outstanding, (total, n) {
+              if (n < 0) throw StateError('Inconsistent retained balances');
+              return total + BigInt.from(n);
+            }),
+          ) : null,
           launch: launch ? StardustLaunch(accountOf: accounts.accountOf, phoneKeyOf: handles.phoneKeyOf) : null,
           kinds: StardustKindsOf(
             shop: handles.shopQuote,

@@ -59,12 +59,16 @@ bool usernameSafeOwners(Object? value) {
   return Eip712.hex0x(keccak256(Eip712.unhex(owners.join()))) == '0x9050b9a2db32a2b52a34d5e44d35cdf6ce0926f287c220ddd5a2fa013258efc6';
 }
 
-bool approvedStardustDailyLimit(List<Object?>? values, int providers) {
+bool approvedStardustDailyLimit(List<Object?>? values, int providers, {String bridge = StardustPilot.bridge}) {
   if (values == null || providers < 2 || values.length != providers || values.toSet().length != 1) return false;
   final value = values.first;
   if (value is! String || !RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(value)) return false;
   final limit = BigInt.parse(value);
-  return limit == StardustPilot.rewardUnits;
+  return switch (bridge) {
+    StardustPilot.bridge => limit == StardustPilot.rewardUnits,
+    StardustPilot.replacement => limit == BigInt.from(6500000) * StardustV2.unit,
+    _ => false,
+  };
 }
 
 /// Checked before a sweep, signature, timer or HTTP listener can run. Only
@@ -74,7 +78,9 @@ Future<void> verifyMainnetStardust(StardustV2Config c, Map<String, String> env, 
     if (!ok) throw StateError('Stardust preflight failed ($what)');
   }
 
-  require(c.chainId == 143 && c.maxPerClaim == 50000 && c.deep >= 3 && c.fromBlock > 0 && c.maxGwei > 0 && c.maxGwei <= 500, 'settings');
+  final replacement = c.bridge == StardustPilot.replacement;
+  require(c.token == StardustPilot.token && (c.bridge == StardustPilot.bridge || replacement), 'pinned token and bridge');
+  require(c.chainId == 143 && c.maxPerClaim == (replacement ? 500000 : 50000) && c.deep >= 3 && c.fromBlock > 0 && c.maxGwei > 0 && c.maxGwei <= 500, 'settings');
   require(
     c.rpc.map((url) => Uri.parse(url).host).toSet().length >= 2 &&
         c.rpc.every((url) => Uri.parse(url).scheme == 'https' && Uri.parse(url).userInfo.isEmpty),
@@ -171,15 +177,20 @@ Future<void> verifyMainnetStardust(StardustV2Config c, Map<String, String> env, 
   await word(c.token, 'cap()', '1000000000000000000000000000');
   await word(c.bridge, 'token()', c.token);
   await word(c.bridge, 'signer()', signer);
-  await word(c.bridge, 'maxPerClaim()', '50000000000000000000000');
-  // Only the existing 500k budget is valid. A pending proposal must not
-  // stop normal user payouts, but it blocks the pilot until cancelled.
+  await word(c.bridge, 'maxPerClaim()', replacement ? '500000000000000000000000' : '50000000000000000000000');
+  if (replacement) {
+    final codes = await chain.ask('eth_getCode', [c.bridge, 'finalized']);
+    require(codes != null && codes.length == c.rpc.length && codes.every((v) =>
+        v is String && v.startsWith('0x') && Eip712.hex0x(keccak256(Eip712.unhex(v))) == StardustPilot.replacementHash), 'replacement code');
+    require(cutover['previousBridge'] == StardustPilot.bridge && cutover['bridgeCutoverBlock'] is int &&
+        cutover['bridgeCutoverBlock'] > 135376999, 'migration evidence');
+  }
   final daily = await chain.ask('eth_call', [
     {'to': c.bridge, 'data': Eip712.hex0x(Abi.selector('dailyMintCap()'))},
     'finalized',
   ]);
-  require(approvedStardustDailyLimit(daily, c.rpc.length), 'dailyMintCap()');
-  await word(c.bridge, 'hardDailyCap()', '5000000000000000000000000');
+  require(approvedStardustDailyLimit(daily, c.rpc.length, bridge: c.bridge), 'dailyMintCap()');
+  await word(c.bridge, 'hardDailyCap()', replacement ? '6500000000000000000000000' : '5000000000000000000000000');
   final snapshot = env['GHOST_STARDUST_SNAPSHOT_HASH'] ?? '';
   require(RegExp(r'^0x[0-9a-f]{64}$').hasMatch(snapshot) && BigInt.parse(snapshot) > BigInt.zero, 'snapshot');
   await word(c.token, 'snapshotHash()', snapshot);

@@ -11,6 +11,7 @@ import 'stardust_bridge.dart';
 
 part 'stardust_launch.dart';
 part 'stardust_pilot.dart';
+part 'stardust_reserve.dart';
 part 'stardust_registration.dart';
 
 /// Stardust v2: the chain is the only ledger. The design is the app's docs/payments/stardust-token.md, "v2"; the contracts are
@@ -49,6 +50,7 @@ class StardustV2 {
     required this.kinds,
     this.launch,
     this.pilot,
+    this.reserve,
     this.freezeBlock,
     this.dataDir,
     this.alarm,
@@ -67,6 +69,9 @@ class StardustV2 {
   final StardustV2Config config;
   final StardustLaunch? launch;
   final StardustPilot? pilot;
+  final StardustReserve? reserve;
+  final List<_StockRound> _rounds = [];
+  int _nextReserve = 0;
   /// Testnet cutover. Keep observing up to the chosen block and retain new earnings unsigned.
   final int? freezeBlock;
   final StardustV2Chain chain;
@@ -123,6 +128,8 @@ class StardustV2 {
   final List<_PilotAttempt> _pilotHistory = [];
   int _pilotNext = 0;
   _RewardBudget? _rewardBudget;
+  bool get _replacement => config.chainId == 143 && config.token == StardustPilot.token && config.bridge == StardustPilot.replacement;
+  BigInt get _rewardLimit => _replacement ? StardustPilot.rewardUnits * BigInt.from(10) : StardustPilot.rewardUnits;
   final Map<String, _Spend> _spends = {};
   final Map<String, List<Map<String, Object?>>> _moved = {};
   final Map<String, MovePlan> _planned = {};
@@ -189,6 +196,7 @@ class StardustV2 {
       }
       _validateLaunch(mints.values);
       _loadPilot(j, mints.values);
+      _restoreStocks(j, mints.values);
       _mints.addAll(mints);
       _spends.addAll(spends);
       _moved.addAll(moved);
@@ -211,6 +219,7 @@ class StardustV2 {
         'v': 2,
         'mints': [for (final m in _mints.values) m.toJson()],
         'rewardBudget': ?_rewardBudget?.json(),
+        if (_rounds.isNotEmpty) 'reserveRounds': [for (final r in _rounds) r.json()],
         if (_pilotHistory.isNotEmpty) 'salePilot': [for (final attempt in _pilotHistory) attempt.json()],
         'spends': [for (final s in _spends.values) s.toJson()],
         'moved': _moved,
@@ -605,6 +614,7 @@ class StardustV2 {
     await _watch();
     if (_stopped == null && freezeBlock == null) await _sendMints();
     if (_stopped == null && freezeBlock == null && pilot != null) await _pilotTick(pilot!);
+    if (_stopped == null && freezeBlock == null && reserve != null) await _restock(reserve!);
   }
 
   /// A file named `stardust-v2-resume` in the data folder, put there once an alarm is looked into: v2 goes on.
@@ -663,7 +673,7 @@ class StardustV2 {
         budget -= StardustPilot.units;
       }
       // A larger shared bridge limit never increases the reward budget.
-      final rewards = _rewardBudget?.available(at * 1000) ?? StardustPilot.rewardUnits;
+      final rewards = _rewardBudget?.available(at * 1000, _rewardLimit) ?? _rewardLimit;
       if (budget > rewards) budget = rewards;
       // Keep previously signed vouchers ahead of new work. They may already
       // be in a block whose finality the watcher has not observed yet.
@@ -850,7 +860,11 @@ class StardustV2 {
     }
     if (address == config.bridge && topic == claimedTopic && log.topics.length == 3) {
       final id = log.topics[1].toLowerCase();
-      if (config.chainId == 143 && id == StardustPilot.id) return _takePilot(log, batch);
+      if (config.chainId == 143 && !_replacement && id == StardustPilot.id) return _takePilot(log, batch);
+      if (_replacement) {
+        final stock = _rounds.where((r) => r.ids.contains(id)).firstOrNull;
+        if (stock != null) return _takeStock(stock, id, log, batch);
+      }
       final m = _mints.values.where((m) => m.id == id || m.ids.contains(id)).firstOrNull;
       final amount = _words(log.data, 1)?.single;
       if (m == null) {
@@ -863,7 +877,7 @@ class StardustV2 {
       }
       if (config.chainId == 143) {
         final ms = finalizedAt! * 1000;
-        final remaining = (_rewardBudget?.available(ms) ?? StardustPilot.rewardUnits) - amount!;
+        final remaining = (_rewardBudget?.available(ms, _rewardLimit) ?? _rewardLimit) - amount!;
         _rewardBudget = _RewardBudget(max(ms, _rewardBudget?.at ?? 0), remaining.isNegative ? BigInt.zero : remaining);
       }
       m.state = 'claimed';
