@@ -23,7 +23,7 @@ class StardustRegistrar {
   static StardustRegistrar? from(Map<String, String> env) {
     const key = 'GHOST_STARDUST_REGISTRAR';
     final address = env[key]?.toLowerCase();
-    final hash = env['${key}_CODEHASH']?.toLowerCase();
+    final hash = env['GHOST_STARDUST_REGISTRAR_CODEHASH']?.toLowerCase();
     final credit = env['GHOST_STARDUST_LINK_CREDIT'];
     if (address == null && hash == null && credit == null) return null;
     if (address == null ||
