@@ -204,6 +204,7 @@ class Handles {
 
   /// Issuer wired only on the authoritative directory, never a satellite.
   Future<Map<String, Object?>> Function(String id, Map data)? premiumCheckout;
+  Future<Map<String, Object?>> Function(String id, String place, Map data, bool Function() current)? premiumBatch;
 
   Map<String, List<String>> _premiumFor(String asker, String? key, List<String> ids, List<String> names) {
     final index = premiumNames;
@@ -1361,7 +1362,39 @@ class Handles {
     final key = nameKey(name);
     if (_issued(key)) return false;
     final hold = _holds.at(key, now);
-    return hold != null && hold.id == id && hold.expires == expires && (hold.buyer == null || hold.buyer == buyer);
+    return hold != null && hold.batch == null && hold.id == id && hold.expires == expires && (hold.buyer == null || hold.buyer == buyer);
+  }
+
+  /// A bulk request can only consume new spellings. The proof for upgrading
+  /// an existing free claim must still go through the individual flow.
+  bool batchEligible(String id, List<String> names, {required bool secondary}) {
+    final now = _now().millisecondsSinceEpoch;
+    final start = config.registrationStart;
+    if (names.isEmpty || names.length > UsernameHolds.batchLimit || names.toSet().length != names.length ||
+        !config.collectibles || !config.taggedNames || config.taggedVia || _readFailed || _tagged.broken ||
+        _holds.broken || start == null || start <= 0 || start > now || start % 1000 != 0 ||
+        secondary != (now - start < _priorityWindow.inMilliseconds) ||
+        _tagFrozen(id) || !TaggedNames.validProof(id, _usernameKey(id)) ||
+        secondary && !_canClaimSecondary(id, null)) return false;
+    for (final name in names) {
+      if (name.length > 20 || name != tidyName(name) || !_freeBase(name) || reserved.contains(name)) return false;
+      final key = nameKey(name);
+      if (_issued(key) || _names.containsKey(key) || namesChain?.knownOn(key) == true) return false;
+      final prior = _holds.at(key, now);
+      if (prior != null && (prior.id != id || prior.batch == null || prior.secondary != secondary)) return false;
+    }
+    return true;
+  }
+
+  BatchSeal? batchSeal(String id, String name) {
+    final prior = _holds.at(nameKey(name), _now().millisecondsSinceEpoch);
+    return prior?.id == id ? prior?.batch : null;
+  }
+
+  bool sealBatch(String id, String place, String helper, Map<String, BatchSeal> rows, {required bool secondary}) {
+    if (!batchEligible(id, rows.keys.toList(), secondary: secondary)) return false;
+    return _holds.lockBatch(id, place, helper, {for (final r in rows.entries) nameKey(r.key): r.value},
+        _now().millisecondsSinceEpoch, secondary: secondary, issued: premiumNames?.issued);
   }
 
   bool get _bareClosed => _tagged.migratedAt != null ||
@@ -1420,7 +1453,7 @@ class Handles {
       if (error != null) return fail(error);
     }
     final hold = _holds.at(key, now);
-    if (hold != null) return hold.id == id ? answer('held', expires: hold.expires) : answer('busy');
+    if (hold != null) return hold.id == id && hold.batch == null ? answer('held', expires: hold.expires) : answer('busy');
     return answer(holder != null ? 'owned' : 'available');
   }
 
@@ -2155,6 +2188,39 @@ class Handles {
           tell(collectible(id, place, said['name'], said['op']));
         case 'displayAs':
           tell(_displayAnswer(id, givenKey ?? _usernameKey(id, tell), said));
+        case 'premiumBatchLookup':
+          const no = {'dir': 'premiumBatchLookup', 'ok': false};
+          final names = said['names'];
+          if (!config.collectibles || config.taggedVia || !config.taggedNames || givenKey != null ||
+              _usernameKey(id, tell) == null || _tagFrozen(id) || names is! List || names.isEmpty ||
+              names.length > 32 || names.any((n) => n is! String || n.length > 128)) return tell(no);
+          // Count each spelling towards ordinary lookup limits. Reads can never create a hold.
+          final rows = <Map<String, Object?>>[];
+          for (final name in names.cast<String>()) {
+            final answer = collectible(id, place, name, 'lookup');
+            final status = answer['status'] ?? (answer['err'] == 'invalid' ? 'invalid' : 'unavailable');
+            final canonical = answer['name'] as String;
+            rows.add({'name': canonical, 'status': status == 'busy' && batchSeal(id, canonical) != null ? 'retry' : status});
+          }
+          tell({'dir': 'premiumBatchLookup', 'ok': true, 'limit': premiumBatch == null ? 0 : UsernameHolds.batchLimit, 'rows': rows});
+        case 'premiumBatch':
+          const no = {'dir':'premiumBatch', 'ok':false};
+          final handler = premiumBatch;
+          bool current() => givenKey == null && _usernameKey(id, tell) != null && !_tagFrozen(id);
+          final items = said['items'];
+          if (handler == null || !current() || !config.collectibles || config.taggedVia || !config.taggedNames ||
+              items is! List || items.isEmpty || items.length > UsernameHolds.batchLimit) return tell(no);
+          final now = _now().millisecondsSinceEpoch;
+          for (var i = 0; i < items.length; i++) {
+            if (!_holds.allow('checkout/$id', now, 12)) return tell(no);
+          }
+          try {
+            final answer = await handler(id, place, said, current);
+            if (answer['ok'] != true || !current()) return tell(no);
+            tell({...answer, 'dir':'premiumBatch'});
+          } catch (_) {
+            tell(no);
+          }
         case 'premiumCheckout':
           final handler = premiumCheckout;
           final name = said['name'], expires = said['expires'], buyer = said['buyer'];

@@ -8,6 +8,127 @@ import 'package:ghost_relay/username_holds.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'a sealed batch survives restart with pinned terms and a single expiration',
+    () {
+      final dir = Directory.systemTemp.createTempSync('holds-test-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final id = 'a' * 32,
+          helper = '0x' + '1' * 40,
+          payer = '0x' + '2' * 40,
+          recipient = '0x' + '3' * 40;
+      const now = 1800000000000;
+      final keys = [
+        for (final name in ['maya', 'mira', 'river']) Handles.nameKey(name),
+      ];
+      final rows = {
+        for (final key in keys)
+          key: (
+            payer: payer,
+            recipient: recipient,
+            nonce: '0x' + ('0' * 64),
+            deadline: now ~/ 1000 + 600,
+          ),
+      };
+      final first = UsernameHolds(dir);
+      expect(
+        first.lockBatch(
+          id,
+          'place',
+          helper,
+          rows,
+          now,
+          secondary: true,
+          issued: null,
+        ),
+        isTrue,
+      );
+      final store = UsernameHolds(dir)..load(now + 5000);
+      expect(store.broken, isFalse);
+      expect(
+        store.lockBatch(
+          id,
+          'place',
+          helper,
+          rows,
+          now + 5000,
+          secondary: true,
+          issued: null,
+        ),
+        isTrue,
+      );
+      expect(
+        store.lockBatch(
+          id,
+          'place',
+          helper,
+          rows,
+          now + 5000,
+          secondary: false,
+          issued: null,
+        ),
+        isFalse,
+      );
+      for (final k in keys) {
+        expect(store.at(k, now + 5000)!.batch, rows[k]);
+        expect(store.blocks(k, 'b' * 32, now + 5000), isTrue);
+        expect(store.cancel(k, id), isFalse);
+        expect(store.seal(k, id, now + 600000, helper, now + 5000), isFalse);
+        expect(store.at(k, now + 600000), isNull);
+      }
+      final next = Handles.nameKey('fourth');
+      expect(
+        store.reserve(
+          next,
+          id,
+          'place',
+          now + 5000,
+          issued: (k) => k != keys.first,
+        ),
+        'conflict',
+      );
+      expect(
+        first.reserve(next, id, 'place', now + 5000, issued: (k) => true),
+        isNull,
+      );
+      first.sweep(now + 8000);
+      expect(first.at(next, now + 8000)!.batch, isNull);
+    },
+  );
+  test(
+    'the three simultaneous rows still count towards the hourly limit after finality',
+    () {
+      final holds = UsernameHolds(null);
+      final id = 'a' * 32, helper = '0x' + '1' * 40, payer = '0x' + '2' * 40;
+      for (var i = 0; i < 5; i++) {
+        final now = 1800000000000 + i * 5000;
+        final rows = {
+          for (var j = 0; j < 3; j++)
+            Handles.nameKey('name' + (i * 3 + j).toString()): (
+              payer: payer,
+              recipient: payer,
+              nonce: '0x' + ('0' * 64),
+              deadline: now ~/ 1000 + 600,
+            ),
+        };
+        expect(
+          holds.lockBatch(
+            id,
+            '',
+            helper,
+            rows,
+            now,
+            secondary: true,
+            issued: (_) => true,
+          ),
+          i < 4,
+        );
+        holds.sweep(now + 20);
+        if (i == 4) expect(holds.at(rows.keys.first, now + 20), isNull);
+      }
+    },
+  );
+
   var clock = DateTime.utc(2026, 12, 1);
   const config = HandlesConfig(collectibles: true, adminNames: ['ops']);
   Handles open([Directory? directory]) =>

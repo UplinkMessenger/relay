@@ -571,6 +571,11 @@ Future<void> _main(List<String> args) async {
       final issuer = PremiumCheckout.from(handles, handles.premiumNames!, env);
       if (issuer == null) throw StateError('Invalid username issuer credential');
       handles.premiumCheckout = issuer.issue;
+      if (issuer.batch != null) {
+        handles.premiumBatch = issuer.issueBatch;
+      } else if (env.containsKey('GHOST_COLLECTIBLE_BATCH') || env.containsKey('GHOST_COLLECTIBLE_BATCH_CODEHASH')) {
+        stderr.writeln('relay: batch checkout disabled. Check the companion address and runtime hash.');
+      }
     }
   } else if ((env['GHOST_COLLECTIBLE_CONTRACT'] ?? '').isNotEmpty) {
     stderr.writeln('relay: premium username checks disabled. Check both deployment addresses, first block and RPC hosts.');

@@ -59,6 +59,8 @@ class PremiumDeployment {
   }
 }
 
+typedef BatchPin = ({String helper, String codeHash});
+typedef CheckoutState = ({int time, String nonce, String? holder});
 typedef _Block = ({int height, String hash, int time});
 
 /// One finalized index shared by every badges request. Queries from people
@@ -97,7 +99,7 @@ class PremiumNames {
   bool _busy = false, _stopped = false;
   Timer? _timer;
   static const _life = 30;
-  static const _usdc = '0x754704bc059f8c67012fed69bc8a327a5aafb603';
+  static const monadUsdc = '0x754704bc059f8c67012fed69bc8a327a5aafb603';
   static final _hex = RegExp(r'^[0-9a-f]+$');
   static final _zero = '0' * 64;
   static String _hash(String value) =>
@@ -155,7 +157,9 @@ class PremiumNames {
         return;
       final keys = (saved['keys'] as List).cast<String>().toSet();
       final issued = (saved['issued'] as List).cast<String>().toSet();
-      if (issued.any((k) => k.length != 64 || !_hex.hasMatch(k)) || !issued.containsAll(keys)) return;
+      if (issued.any((k) => k.length != 64 || !_hex.hasMatch(k)) ||
+          !issued.containsAll(keys))
+        return;
       final height = saved['height'] as int;
       if (height < deployment.firstBlock) return;
       final hash = _word(saved['hash']);
@@ -281,24 +285,83 @@ class PremiumNames {
       await _call(head, 'registrar()', to: deployment.directory) ==
           _addressWord(deployment.collection),
     );
-    _require(await _call(head, 'usdc()') == _addressWord(_usdc));
+    _require(await _call(head, 'usdc()') == _addressWord(monadUsdc));
     return head;
   }
 
   /// Fresh independent reads for checkout. The badge cache deliberately
   /// omits unbound tokens and therefore cannot tell whether a name is free.
-  Future<({int time, String nonce, String? holder})?> checkoutState(
+  /// No config from the plugin, payer or caller. Require the audited runtime
+  /// and collection on both providers at the same finalized block as each name.
+  Future<List<CheckoutState>?> batchState(
+    BatchPin pin,
+    List<String> keys,
+    String issuer,
+    int end,
+  ) async {
+    if (_stopped ||
+        keys.isEmpty ||
+        keys.length > 3 ||
+        keys.any((k) => k.length != 64 || !_hex.hasMatch(k)))
+      return null;
+    final head = await _head();
+    final results = await _all('eth_getCode', [
+      pin.helper,
+      {'blockHash': '0x${head.hash}', 'requireCanonical': true},
+    ]);
+    for (final raw in results) {
+      if (raw is! String ||
+          raw.length <= 2 ||
+          raw.length > 49154 ||
+          !raw.startsWith('0x') ||
+          Eip712.hex0x(keccak256(Eip712.unhex(raw))) != pin.codeHash)
+        return null;
+    }
+    if (await _call(head, 'collection()', to: pin.helper) !=
+            _addressWord(deployment.collection) ||
+        await _call(head, 'PRICE()', to: pin.helper) !=
+            _wordOf(1000000000000000000))
+      return null;
+    if (!await _checkoutOpen(head, issuer, end)) return null;
+    final states = <CheckoutState>[];
+    for (final key in keys) {
+      final state = await _checkoutAt(head, key);
+      if (state == null || state.holder != null) return null;
+      states.add(state);
+    }
+    return states;
+  }
+
+  static String _wordOf(int n) => n.toRadixString(16).padLeft(64, '0');
+
+  Future<CheckoutState?> checkoutState(
     String key,
     String issuer,
     int end,
   ) async {
     if (_stopped || key.length != 64 || !_hex.hasMatch(key)) return null;
     final head = await _head();
+    if (!await _checkoutOpen(head, issuer, end)) return null;
+    return _checkoutAt(head, key);
+  }
+
+  Future<bool> _checkoutOpen(_Block head, String issuer, int end) async {
     final answers = await Future.wait([
       _call(head, 'signer()'),
       _call(head, 'priorityEndsAt()'),
       _call(head, 'priorityStartsAt()'),
       _call(head, 'MINT_PRICE()'),
+    ]);
+    return !_stopped &&
+        _recent(head.time) &&
+        answers[0] == _addressWord(issuer) &&
+        answers[1] == _wordOf(end) &&
+        answers[2] == _wordOf(end - 90 * 86400) &&
+        answers[3] == _wordOf(1000000000000000000);
+  }
+
+  Future<CheckoutState?> _checkoutAt(_Block head, String key) async {
+    final answers = await Future.wait([
       _call(head, 'protectedName(bytes32)', key: key, digits: 64),
       _call(head, 'lookup(bytes32)', key: key),
       _call(head, 'mintNonce(bytes32)', key: key, digits: 64),
@@ -310,23 +373,18 @@ class PremiumNames {
         digits: -1,
       ),
     ]);
-    String word(int n) => n.toRadixString(16).padLeft(64, '0');
     if (_stopped ||
         !_recent(head.time) ||
-        answers[0] != _addressWord(issuer) ||
-        answers[1] != word(end) ||
-        answers[2] != word(end - 90 * 86400) ||
-        answers[3] != word(1000000000000000000) ||
-        answers[4] != _zero ||
-        answers[5] != _zero * 8)
+        answers[0] != _zero ||
+        answers[1] != _zero * 8)
       return null;
-    final record = answers[7];
+    final record = answers[3];
     String? holder;
-    if (record != word(96) + _zero * 3) {
+    if (record != _wordOf(96) + _zero * 3) {
       if (record.length != 384 ||
-          !record.startsWith(word(96)) ||
+          !record.startsWith(_wordOf(96)) ||
           record.substring(96, 128) != '0' * 32 ||
-          record.substring(192, 256) != word(33) ||
+          record.substring(192, 256) != _wordOf(33) ||
           !{'02', '03'}.contains(record.substring(256, 258)) ||
           !record.endsWith('0' * 62))
         return null;
@@ -338,7 +396,7 @@ class PremiumNames {
           ))
         return null;
     }
-    return (time: head.time, nonce: '0x' + answers[6], holder: holder);
+    return (time: head.time, nonce: '0x' + answers[2], holder: holder);
   }
 
   /// Check the complete ABI framing. A mint alone has no hub id. lookup()
@@ -361,7 +419,7 @@ class PremiumNames {
           words[3].compareTo(words[2]) >= 0,
     );
     _require(words[7].startsWith('0' * 48));
-    _require(words[5] == _zero || words[5] == _addressWord(_usdc));
+    _require(words[5] == _zero || words[5] == _addressWord(monadUsdc));
     if (words[6] == _zero) {
       _require(words[4] == _zero && words[5] == _zero && words[7] == _zero);
     } else {

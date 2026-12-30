@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ghost_relay/eip712.dart';
 import 'package:ghost_relay/handles.dart';
@@ -11,6 +12,12 @@ import 'package:ghost_relay/premium_names.dart';
 import 'package:ghost_relay/secp256k1.dart';
 import 'package:test/test.dart';
 
+const _helper = '0x5555555555555555555555555555555555555555';
+final _batch = (helper: _helper, codeHash: Eip712.hex0x(keccak256([0x60, 0])));
+const _pair = [
+  {'name': 'maya', 'recipient': _buyer},
+  {'name': 'mira', 'recipient': _other},
+];
 const _collectibles = '0x1111111111111111111111111111111111111111';
 const _directory = '0x2222222222222222222222222222222222222222';
 const _buyer = '0x3333333333333333333333333333333333333333';
@@ -51,12 +58,13 @@ String _record(String id, List<int> key) =>
 /// fail-closed exception handler.
 class _Fixture {
   _Fixture({
+    this.batch = false,
     this.secondary = false,
     this.legacy = false,
     this.duringPriority = false,
     this.fault,
   });
-  final bool legacy, duringPriority, secondary;
+  final bool batch, legacy, duringPriority, secondary;
   final String? fault;
   int time = _now, lag = 0;
   int get end => duringPriority ? _now + 86400 : _now - 86400;
@@ -108,14 +116,38 @@ class _Fixture {
       post: post,
     );
     addTearDown(registry.stop);
-    checkout = PremiumCheckout(handles, registry, _one, now: now);
+    checkout = PremiumCheckout(
+      handles,
+      registry,
+      _one,
+      now: now,
+      batch: batch ? _batch : null,
+    );
     expect(checkout.address, _issuer);
     handles
       ..premiumNames = registry
       ..premiumCheckout = checkout.issue;
+    if (batch) {
+      handles.premiumBatch = checkout.issueBatch;
+      return;
+    }
     final hold = handles.collectible(_id, 'fixture', 'maya', 'reserve');
     expect(hold['status'], 'held');
     expires = hold['expires'] as int;
+  }
+
+  Future<Map<String, Object?>> sendBatch({
+    String payer = _buyer,
+    List items = _pair,
+  }) async {
+    late Map<String, Object?> answer;
+    await handles.said(_id, {
+      'dir': 'premiumBatch',
+      'expectedHelper': _helper,
+      'payer': payer,
+      'items': items,
+    }, (reply) => answer = reply);
+    return answer;
   }
 
   Map<String, Object> get request => {
@@ -172,13 +204,31 @@ class _Fixture {
           'timestamp': _quantity(time - lag),
           'hash': '0x${_word(fault == "fork" && second ? 799 : height)}',
         };
+      case 'eth_getCode':
+        if (!batch ||
+            args.first != _helper ||
+            (args.last as Map)['blockHash'] != pin['blockHash'])
+          return null;
+        return second && fault == 'code' ? '0x6011' : '0x6000';
       case 'eth_call':
         final call = args.first as Map;
         final to = call['to'] as String, data = call['data'] as String;
+        if (batch && to == _helper) {
+          if (data == _selector('collection()'))
+            return '0x' + _addr(fault == 'helper' ? _other : _collectibles);
+          if (data == _selector('PRICE()'))
+            return '0x' + _word(1000000000000000000);
+          return null;
+        }
         calls.add((node: url, to: to, data: data, at: args.last));
         for (final entry in answers.entries) {
           final method = entry.key;
-          if (data != payload(method) || to != dest(method)) continue;
+          final another =
+              batch &&
+              method.endsWith('(bytes32)') &&
+              data == _selector(method) + Handles.nameKey('mira');
+          if (!another && data != payload(method) || to != dest(method))
+            continue;
           if (method == 'mintNonce(bytes32)' && pause != null) {
             if (!waiting.isCompleted) waiting.complete();
             await pause!.future;
@@ -198,6 +248,220 @@ class _Fixture {
 }
 
 void main() {
+  test(
+    'invalid optional deployment pins disable only batch issuance',
+    () async {
+      final f = _Fixture();
+      await f.init();
+      final dir = Directory.systemTemp.createTempSync('checkout-test-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/username-issuer-143').writeAsBytesSync(_one);
+      PremiumCheckout open(String? helper, String? hash) =>
+          PremiumCheckout.from(f.handles, f.registry, {
+            'GHOST_COLLECTIBLE_ISSUER': _issuer,
+            'CREDENTIALS_DIRECTORY': dir.path,
+            if (helper != null) 'GHOST_COLLECTIBLE_BATCH': helper,
+            if (hash != null) 'GHOST_COLLECTIBLE_BATCH_CODEHASH': hash,
+          }, now: f.now)!;
+      for (final pair in [
+        (null, null),
+        (_helper, null),
+        (null, _batch.codeHash),
+        (_issuer, _batch.codeHash),
+        (_directory, _batch.codeHash),
+        (_collectibles, _batch.codeHash),
+        (_helper, '0x0'),
+      ]) {
+        final issuer = open(pair.$1, pair.$2);
+        expect(issuer.address, _issuer);
+        expect(issuer.batch, isNull);
+      }
+      expect(open(_helper, _batch.codeHash).batch, _batch);
+      expect((await open(_helper, null).issue(_id, f.request))['ok'], true);
+    },
+  );
+
+  test(
+    'a single lookup reports 32 rows without locking or contacting the issuer',
+    () async {
+      final f = _Fixture(batch: true);
+      await f.init();
+      Future<Map> lookup(List names) async {
+        late Map answer;
+        await f.handles.said(_id, {
+          'dir': 'premiumBatchLookup',
+          'names': names,
+        }, (reply) => answer = reply);
+        return answer;
+      }
+
+      final names = [
+        'maya',
+        'matt',
+        'a',
+        for (var i = 0; i < 29; i++) 'user$i',
+      ];
+      expect((await lookup([...names, 'oneextra']))['ok'], false);
+      final result = await lookup(names);
+      expect(result['limit'], 3);
+      expect((result['rows'] as List).map((r) => r['status']).take(3), [
+        'available',
+        'protected',
+        'invalid',
+      ]);
+      expect(f.calls, isEmpty);
+      expect(f.handles.batchSeal(_id, 'maya'), isNull);
+      expect((await f.sendBatch())['ok'], true);
+      expect((await lookup(['maya']))['rows'], [
+        {'name': 'maya', 'status': 'retry'},
+      ]);
+    },
+  );
+
+  test(
+    'batch holds are opt-in and require explicit secondary eligibility during priority',
+    () async {
+      for (final f in [
+        _Fixture(),
+        _Fixture(batch: true, duringPriority: true),
+        _Fixture(batch: true, legacy: true),
+      ]) {
+        await f.init();
+        expect((await f.sendBatch())['ok'], false);
+        expect(f.calls, isEmpty);
+      }
+    },
+  );
+  test(
+    'verified day-one batch holds bind payer, gift and the original expiry on retry',
+    () async {
+      final f = _Fixture(batch: true, secondary: true, duringPriority: true);
+      await f.init();
+      final ok = await f.sendBatch();
+      expect(ok['ok'], true);
+      expect(ok['helper'], _helper);
+      expect(ok['payer'], _buyer);
+      final rows = (ok['items'] as List).cast<Map>();
+
+      expect(rows.map((r) => r['recipient']), [_buyer, _other]);
+      for (final row in rows) {
+        expect(row['mode'], 'holderMint');
+        expect(row['deadline'], _now + 600);
+        expect(row['nonce'], '0x' + _word(7));
+        expect(row['signature'], hasLength(132));
+        expect(row['delivery'], hasLength(132));
+      }
+      f.time += 8;
+      expect((await f.sendBatch(payer: _other))['ok'], false);
+      f.time += 8;
+      expect(
+        (await f.sendBatch(
+          items: [
+            _pair.first,
+            {'name': 'mira', 'recipient': _buyer},
+          ],
+        ))['ok'],
+        false,
+      );
+      f.time += 8;
+      final retry = await f.sendBatch();
+      expect(retry['ok'], true);
+      expect((retry['items'] as List).first['deadline'], _now + 600);
+      expect(f.handles.batchSeal(_id, 'mira')!.recipient, _other);
+      expect(
+        (await f.checkout.issue(_id, {
+          'name': 'maya',
+          'buyer': _helper,
+          'expires': (_now + 600) * 1000,
+        }))['ok'],
+        false,
+      );
+    },
+  );
+  test(
+    'post-priority public vouchers still require a fresh authorized session',
+    () async {
+      final f = _Fixture(batch: true);
+      await f.init();
+      final wrong = await f.checkout.issueBatch(_id, 'fixture', {
+        'items': _pair,
+        'payer': _buyer,
+        'expectedHelper': _other,
+      }, () => true);
+      expect(wrong['ok'], false);
+      expect(f.calls, isEmpty);
+      f.pause = Completer();
+      var current = true;
+      final waiting = f.checkout.issueBatch(_id, 'fixture', {
+        'expectedHelper': _helper,
+        'items': _pair,
+        'payer': _buyer,
+      }, () => current);
+      await f.waiting.future;
+      current = false;
+      f.pause!.complete();
+      expect((await waiting)['ok'], false);
+      expect(f.handles.batchSeal(_id, 'maya'), isNull);
+      f.time += 6;
+      final retry = await f.sendBatch();
+      expect((retry['items'] as List).map((r) => r['mode']), ['mint', 'mint']);
+    },
+  );
+  test(
+    'wrong bytecode, collection, a holder or RPC disagreement cannot seal any row',
+    () async {
+      for (final fault in [
+        'code',
+        'helper',
+        'holder',
+        'disagree',
+        'protectedName(bytes32)',
+        'testnet',
+        'fork',
+      ]) {
+        final f = _Fixture(batch: true, fault: fault);
+        await f.init();
+        if (fault == 'holder') f.holder = _record(_id, _key);
+        expect((await f.sendBatch())['ok'], false, reason: fault);
+        expect(f.handles.batchSeal(_id, 'maya'), isNull);
+      }
+    },
+  );
+  test(
+    'no duplicate, malformed, reserved, oversized or redirected batches',
+    () async {
+      for (final rows in [
+        [],
+        [..._pair, ..._pair],
+        [_pair.first, _pair.first],
+        for (final r in ['admin', '  maya', 'MaYa', 'a'])
+          [
+            {'name': r, 'recipient': _buyer},
+          ],
+        for (final a in [
+          _helper,
+          _issuer,
+          _usdc,
+          _collectibles,
+          _directory,
+          '0x0',
+        ])
+          [
+            {'name': 'maya', 'recipient': a},
+          ],
+      ]) {
+        final f = _Fixture(batch: true);
+        await f.init();
+        expect(
+          (await f.sendBatch(items: rows))['ok'],
+          false,
+          reason: rows.toString(),
+        );
+        expect(f.calls, isEmpty);
+      }
+    },
+  );
+
   test(
     'finalized calls use both nodes, EIP-1898 and the exact 32-byte ABI key',
     () async {
