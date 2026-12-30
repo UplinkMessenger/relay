@@ -9,6 +9,8 @@ import 'kept_whole.dart';
 import 'tagged_names.dart';
 import 'stardust_bridge.dart' show ChainLog, RpcChain;
 
+part 'premium_market.dart';
+
 /// Deployment pins are local settings. The directory is the existing UplinkNames
 /// contract. This reader never needs a wallet, an issuer key or a payer.
 class PremiumDeployment {
@@ -78,6 +80,26 @@ class PremiumNames {
            ? null
            : KeptWhole(File('${dataDir.path}/premium-keys.json')) {
     _restore();
+    if (dataDir != null) {
+      _labels = KeptWhole(File('${dataDir.path}/premium-published.json'));
+      if (_labels!.file.existsSync()) {
+        try {
+          final rows = (KeptWhole.read(_labels!.file) as Map)
+              .cast<String, Map>();
+          for (final entry in rows.entries) {
+            final row = entry.value;
+            _public[entry.key] = (
+              name: row['name'] as String,
+              id: row['id'] as String,
+              epoch: row['epoch'] as String,
+            );
+          }
+        } catch (_) {
+          _public.clear();
+          _badLabels = true;
+        }
+      }
+    }
   }
 
   final PremiumDeployment deployment;
@@ -86,6 +108,48 @@ class PremiumNames {
   bool? _available;
   final RpcChain _rpc;
   final KeptWhole? _store;
+  // Consent is separate from badges, the legacy spellings and display
+  // preferences. A transfer changes the ownership epoch even on a buyback.
+  KeptWhole? _labels;
+  bool _badLabels = false;
+  final _public = <String, ({String name, String id, String epoch})>{};
+  final _epochs = <String, String>{};
+
+  bool publish(String key, String id, String name, bool show) {
+    final epoch = _epochs[key];
+    if (_badLabels || epoch == null || holder(key) != id) return false;
+    final previous = _public[key];
+    if (show) {
+      if (previous == null && _public.length >= 16384) return false;
+      _public[key] = (name: name, id: id, epoch: epoch);
+    } else {
+      _public.remove(key);
+    }
+    if (_labels?.now({
+          for (final e in _public.entries)
+            e.key: {
+              'name': e.value.name,
+              'id': e.value.id,
+              'epoch': e.value.epoch,
+            },
+        }) ??
+        true)
+      return true;
+    if (previous == null) {
+      _public.remove(key);
+    } else {
+      _public[key] = previous;
+    }
+    return false;
+  }
+
+  String? published(String key) {
+    final grant = _public[key];
+    if (grant == null || grant.epoch != _epochs[key] || grant.id != holder(key))
+      return null;
+    return grant.name;
+  }
+
   final _bound = <String, String>{};
   final _waiting = <String>{};
   final _issued = <String>{};
@@ -425,6 +489,7 @@ class PremiumNames {
     } else {
       _require(BigInt.parse(words[7], radix: 16) > BigInt.from(at.time));
     }
+    if (words[1] != _zero) _epochs[key] = words[2];
     return words[1] == _zero ? null : words[1].substring(0, 32);
   }
 
@@ -522,6 +587,7 @@ class PremiumNames {
         _issued.addAll(changes);
         for (final key in changes) {
           _bound.remove(key);
+          _epochs.remove(key);
           _waiting.add(key);
         }
         next = end + 1;

@@ -567,6 +567,13 @@ Future<void> _main(List<String> args) async {
         stderr.writeln('relay: premium usernames hidden until the pinned registry and finalized RPCs agree');
       }
     });
+    handles.premiumMarket = PremiumMarket.mainnet(premium, data, onReady: (ready) {
+      if (ready) {
+        stdout.writeln('relay: username marketplace caught up with both finalized providers');
+      } else {
+        stderr.writeln('relay: username marketplace is catching up or waiting for both providers');
+      }
+    });
     if ((env['GHOST_COLLECTIBLE_ISSUER'] ?? '').isNotEmpty) {
       final issuer = PremiumCheckout.from(handles, handles.premiumNames!, env);
       if (issuer == null) throw StateError('Invalid username issuer credential');
@@ -602,6 +609,7 @@ Future<void> _main(List<String> args) async {
     // Numbers verified before referrals (or invite rewards) were on are seen: each was a person's already. Only here is
     // handles.json read; seen before it, none were (found as referrals went live, 2026-12-08).
     handles.premiumNames?.start();
+    handles.premiumMarket?.start();
     referrals?.seen(handles.phoneKeys);
     inviteRewards?.seen(handles.phoneKeys);
     if (namesChain != null) {
@@ -648,6 +656,7 @@ Future<void> _main(List<String> args) async {
         proofWatcher?.stop();
         proofKeeper?.stop();
         handles.premiumNames?.stop();
+        handles.premiumMarket?.stop();
         await relay.stop();
       }());
       exit(0);

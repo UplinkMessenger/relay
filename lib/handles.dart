@@ -201,6 +201,7 @@ class Handles {
 
   /// Read-only finalized collectible bindings. No badge request makes a chain call.
   PremiumNames? premiumNames;
+  PremiumMarket? premiumMarket;
 
   /// Issuer wired only on the authoritative directory, never a satellite.
   Future<Map<String, Object?>> Function(String id, Map data)? premiumCheckout;
@@ -2188,6 +2189,32 @@ class Handles {
           tell(collectible(id, place, said['name'], said['op']));
         case 'displayAs':
           tell(_displayAnswer(id, givenKey ?? _usernameKey(id, tell), said));
+        case 'premiumMarket':
+        case 'premiumMarketPublish':
+          final op = said['dir'];
+          final no = {'dir': op, 'ok': false};
+          final market = premiumMarket;
+          final registry = premiumNames;
+          if (!config.collectibles || config.taggedVia || _readFailed || _tagged.broken ||
+              givenKey != null || _tagFrozen(id) || !TaggedNames.validProof(id, _usernameKey(id, tell)) ||
+              market == null || registry == null) return tell(no);
+          if (op == 'premiumMarketPublish') {
+            final name = said['name'], publish = said['publish'];
+            if (name is! String || name.length > 20 || name != tidyName(name) || !_freeBase(name) || reserved.contains(name) ||
+                publish is! bool || !_holds.allow('publish/$id', _now().millisecondsSinceEpoch, 24) ||
+                !registry.publish(nameKey(name), id, name, publish)) return tell(no);
+            return tell({'dir': op, 'ok': true});
+          }
+          if (!_holds.allow('market/$id', _now().millisecondsSinceEpoch, 360)) return tell(no);
+          final page = market.page(said, (key) {
+            final account = registry.holder(key);
+            if (account == null || _tagFrozen(account)) return null;
+            final name = registry.published(key);
+            if (name == null || name.length > 20 || name != tidyName(name) || !_freeBase(name) ||
+                reserved.contains(name) || nameKey(name) != key) return null;
+            return name;
+          });
+          tell(page ?? no);
         case 'premiumBatchLookup':
           const no = {'dir': 'premiumBatchLookup', 'ok': false};
           final names = said['names'];
