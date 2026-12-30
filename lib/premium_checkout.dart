@@ -1,11 +1,20 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'eip712.dart';
+import 'eth_tx.dart';
 import 'handles.dart';
 import 'keccak.dart';
+import 'kept_whole.dart';
 import 'premium_names.dart';
 import 'secp256k1.dart';
+import 'stardust_registrar.dart';
+import 'stardust_v2.dart';
 import 'username_holds.dart';
+
+part 'premium_sponsor.dart';
+part 'premium_stardust.dart';
+part 'premium_stardust_market.dart';
 
 /// The issuer may authorize a primary purchase for an authenticated,
 /// locked hold. It has no general signing API and never pays network gas.
@@ -19,6 +28,17 @@ class PremiumCheckout {
   }) : _key = List.unmodifiable(key),
        _now = now ?? DateTime.now,
        address = Secp256k1.addressOfScalar(key);
+
+  _SponsorBook? _sponsor;
+  void installSponsor(StardustRegistrar pin) {
+    if (_sponsor != null ||
+        [batch?.helper, address, registry.deployment.directory, directory.chainLedger?.payer.address,
+          StardustRegistrar.treasury].contains(pin.address) ||
+        registry.deployment.collection != StardustRegistrar.collection) {
+      throw StateError('Inconsistent sponsored registration deployment');
+    }
+    _sponsor = _SponsorBook(pin, directory.dataDir);
+  }
 
   final BatchPin? batch;
   final Handles directory;
@@ -95,6 +115,7 @@ class PremiumCheckout {
         !_id.hasMatch(id) ||
         id == '0' * 32 ||
         buyer == batch?.helper ||
+        buyer == _sponsor?.pin.address ||
         buyer == address ||
         buyer == registry.deployment.collection ||
         buyer == registry.deployment.directory)
@@ -235,6 +256,7 @@ class PremiumCheckout {
         ![
           address,
           pin.helper,
+          _sponsor?.pin.address,
           registry.deployment.collection,
           registry.deployment.directory,
           PremiumNames.monadUsdc,

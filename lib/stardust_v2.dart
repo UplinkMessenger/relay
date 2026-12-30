@@ -10,6 +10,7 @@ import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
 part 'stardust_launch.dart';
+part 'stardust_registration.dart';
 
 /// Stardust v2: the chain is the only ledger. The design is the app's docs/payments/stardust-token.md, "v2"; the contracts are
 /// the contracts repository's src/StardustV2.sol and StardustBridgeV2.sol.
@@ -1328,7 +1329,7 @@ class PayerKey implements StardustSend, HoldSend {
     return mine;
   }
 
-  Future<({String hash, int nonce, String raw})?> _sign(String to, List<int> data, int gas) async {
+  Future<({String hash, int nonce, String raw})?> _sign(String to, List<int> data, int gas, {BigInt? value}) async {
     try {
       final counts = await _all('eth_getTransactionCount', [address, 'pending']);
       final price = ChainFees.middle(await _all('eth_gasPrice', const []));
@@ -1343,7 +1344,7 @@ class PayerKey implements StardustSend, HoldSend {
         final at = _sentAt[pending];
         if (at == null || now - at >= gapAfter.inMilliseconds) nonce = pending;
       }
-      final raw = Eip1559Tx(chainId: chainId, nonce: nonce, maxPriorityFee: fees.tip, maxFee: fees.maxFee, gas: gas, to: to, data: data).signed(key);
+      final raw = Eip1559Tx(chainId: chainId, nonce: nonce, maxPriorityFee: fees.tip, maxFee: fees.maxFee, gas: gas, to: to, data: data, value: value).signed(key);
       return (hash: Eip712.hex0x(keccak256(raw)), nonce: nonce, raw: Eip712.hex0x(raw));
     } catch (_) {
       return null;

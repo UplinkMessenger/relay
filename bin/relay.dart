@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:ghost_relay/referrals.dart';
 import 'package:ghost_relay/stardust_locks.dart';
+import 'package:ghost_relay/stardust_registrar.dart';
 import 'package:ghost_relay/circle_grants.dart';
 import 'package:ghost_relay/circle_relays.dart';
 import 'package:ghost_relay/accounts.dart';
@@ -579,6 +580,18 @@ Future<void> _main(List<String> args) async {
       final issuer = PremiumCheckout.from(handles, handles.premiumNames!, env);
       if (issuer == null) throw StateError('Invalid username issuer credential');
       handles.premiumCheckout = issuer.issue;
+      if (mainnetStardust && v2 != null && env['GHOST_STARDUST_REGISTRATION'] == 'on') {
+        try {
+          final pin = StardustRegistrar.from(env);
+          if (pin == null) throw StateError('Missing registrar pins');
+          issuer.installSponsor(pin);
+          handles.premiumStardust = issuer.sponsored;
+        } catch (_) {
+          // Keep ordinary registrations and balances available. Never
+          // start with an empty replacement journal after a read failure.
+          stderr.writeln('relay: sponsored username checkout disabled. Check deployment pins and sponsor storage.');
+        }
+      }
       if (issuer.batch != null) {
         handles.premiumBatch = issuer.issueBatch;
       } else if (env.containsKey('GHOST_COLLECTIBLE_BATCH') || env.containsKey('GHOST_COLLECTIBLE_BATCH_CODEHASH')) {

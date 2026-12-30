@@ -205,6 +205,7 @@ class Handles {
 
   /// Issuer wired only on the authoritative directory, never a satellite.
   Future<Map<String, Object?>> Function(String id, Map data)? premiumCheckout;
+  Future<Map<String, Object?>> Function(String id, Map data, bool Function() current)? premiumStardust;
   Future<Map<String, Object?>> Function(String id, String place, Map data, bool Function() current)? premiumBatch;
 
   Map<String, List<String>> _premiumFor(String asker, String? key, List<String> ids, List<String> names) {
@@ -2248,6 +2249,23 @@ class Handles {
             final answer = await handler(id, place, said, current);
             if (answer['ok'] != true || !current()) return tell(no);
             tell({...answer, 'dir':'premiumBatch'});
+          } catch (_) {
+            tell(no);
+          }
+        case 'premiumStardust':
+          final handler = premiumStardust, action = said['action'];
+          bool current() => givenKey == null && _usernameKey(id, tell) != null && !_tagFrozen(id);
+          const no = {'dir': 'premiumStardust', 'ok': false, 'err': 'off'};
+          if (handler == null || !config.collectibles || !config.taggedNames || config.taggedVia || !current() ||
+              !const {'available','quote','fundApproval','submit','status','marketStatus','names','offer','list','buy','cancel','fundSell','fundBuy'}.contains(action)) return tell(no);
+          final now = _now().millisecondsSinceEpoch;
+          if (!_holds.allow('premium/$action/$id', now, const {'status','marketStatus','offer','names','available'}.contains(action) ? 240 : 12)) {
+            return tell({'dir':'premiumStardust','ok':false,'action':action,'err':'rate_limited'});
+          }
+          try {
+            final answer = await handler(id, said, current);
+            if (!current()) return tell(no);
+            tell({...answer,'action':action,'dir':'premiumStardust'});
           } catch (_) {
             tell(no);
           }

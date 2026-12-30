@@ -8,8 +8,10 @@ import 'keccak.dart';
 import 'kept_whole.dart';
 import 'tagged_names.dart';
 import 'stardust_bridge.dart' show ChainLog, RpcChain;
+import 'stardust_registrar.dart';
 
 part 'premium_market.dart';
+part 'premium_stardust_state.dart';
 
 /// Deployment pins are local settings. The directory is the existing UplinkNames
 /// contract. This reader never needs a wallet, an issuer key or a payer.
