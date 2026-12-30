@@ -104,14 +104,30 @@ class UsernameHolds {
     String place,
     int now, {
     bool secondary = false,
+    bool Function(String key)? issued,
   }) {
     if (broken) return 'down';
     final existing = at(key, now);
     if (existing != null) return existing.id == id ? null : 'unavailable';
-    if (_holds.values.any((h) => h.expires > now && h.id == id))
-      return 'conflict';
+    for (final entry in _holds.entries) {
+      final previous = entry.value;
+      if (previous.expires <= now || previous.id != id) continue;
+      // Only the directory's finalized index can retire a sealed checkout.
+      // An unconfirmed signature, cancellation or expiry never earns credit.
+      if (previous.buyer == null || issued?.call(entry.key) != true) {
+        return 'conflict';
+      }
+      _holds.remove(entry.key);
+      if (!_save()) {
+        _holds[entry.key] = previous;
+        return 'down';
+      }
+      _attempts['id/$id']?.remove(previous.expires - lifetime.inMilliseconds);
+      break;
+    }
     if (_holds.length >= _capacity ||
         !allow('id/$id', now, 3) ||
+        !allow('starts/$id', now, 12) ||
         (place.isNotEmpty && !allow('from/$place', now, 12)))
       return 'limit';
     _holds[key] = (

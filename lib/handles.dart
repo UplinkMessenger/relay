@@ -1413,7 +1413,10 @@ class Handles {
       }
     }
     if (op == 'reserve') {
-      final error = _holds.reserve(key, id!, place, now, secondary: secondary);
+      final verified = id != null && !config.taggedVia && !_tagFrozen(id) &&
+          TaggedNames.validProof(id, forwardedKey ?? _usernameKey(id));
+      final error = _holds.reserve(key, id!, place, now, secondary: secondary,
+          issued: verified ? premiumNames?.issued : null);
       if (error != null) return fail(error);
     }
     final hold = _holds.at(key, now);

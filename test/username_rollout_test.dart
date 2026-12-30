@@ -87,6 +87,59 @@ void main() {
   }
 
   test(
+    'only finalized, sealed checkouts let a signed-in account advance, up to twelve an hour',
+    () {
+      now = launch;
+      open(secondary: true);
+      for (var i = 0; i < 12; i++) {
+        final name = 'paid$i';
+        final expires =
+            h.collectible(alice.id, '', name, 'reserve')['expires'] as int;
+        expect(
+          h.collectible(alice.id, '', 'next', 'reserve')['err'],
+          'conflict',
+        );
+        expect(
+          h.registrationHold(
+            id: alice.id,
+            name: name,
+            buyer: buyer,
+            expires: expires,
+            priorityEndsAt: ends,
+            seal: true,
+          ),
+          isNotNull,
+        );
+        expect(
+          h.collectible(alice.id, '', 'next', 'reserve')['err'],
+          'conflict',
+        );
+        chain.minted.add(Handles.nameKey(name));
+        expect(h.collectible(alice.id, '', name, 'lookup')['status'], 'taken');
+        now = now.add(const Duration(seconds: 5));
+      }
+      expect(h.collectible(alice.id, '', 'next', 'reserve')['err'], 'limit');
+      expect(h.collectible(bob.id, '', 'other', 'reserve')['status'], 'held');
+      now = now.add(const Duration(hours: 1));
+      expect(h.collectible(alice.id, '', 'next', 'reserve')['status'], 'held');
+    },
+  );
+
+  test(
+    'neither a reported mint nor an unrelated finalized token releases an unsealed hold',
+    () {
+      now = launch;
+      open(secondary: true);
+      expect(h.collectible(alice.id, '', 'maya', 'reserve')['status'], 'held');
+      chain.minted.add(Handles.nameKey('maya'));
+      expect(
+        h.collectible(alice.id, '', 'sunrise', 'reserve')['err'],
+        'conflict',
+      );
+    },
+  );
+
+  test(
     'an older phone keeps its proof after another device disconnects and a hold expires',
     () async {
       now = launch;
