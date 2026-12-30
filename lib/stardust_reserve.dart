@@ -23,11 +23,13 @@ class StardustReserve {
     final raw = env['GHOST_STARDUST_RESERVE_MONTH'] ?? '';
     if (raw.isEmpty) return null;
     final period = int.tryParse(raw) ?? 0;
+    // Reserve the whole pilot namespace, including unknown or obsolete settings.
+    final pilotSetting = RegExp(r'^GHOST_STARDUST_PILOT_');
     if (!StardustPilot._validMonth(period) ||
         period.toString() != raw ||
         rpc.urls.map((s) => Uri.parse(s).host).toSet().length < 2 ||
         rpc.urls.any((u) => Uri.parse(u).scheme != 'https' || Uri.parse(u).userInfo.isNotEmpty) ||
-        env.entries.any((e) => e.key.startsWith('GHOST_STARDUST_PILOT_') && e.value.isNotEmpty)) {
+        env.entries.any((e) => pilotSetting.hasMatch(e.key) && e.value.isNotEmpty)) {
       throw StateError('Invalid or overlapping inventory configuration');
     }
     // Reuse the bounded, paced multi-provider reader and obligations source.

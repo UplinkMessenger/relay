@@ -133,6 +133,7 @@ void main() {
 
   test('off by default, no simultaneous pilot, fixed Solidity voucher IDs', () {
     expect(w.stock({}), isNull);
+    expect(() => w.stock({..._env, 'GHOST_STARDUST_PILOT_OBSOLETE': '1'}), throwsStateError);
     expect(() => w.stock({..._env, 'GHOST_STARDUST_PILOT_SALE': StardustPilot.address}), throwsStateError);
     expect(() => w.stock({'GHOST_STARDUST_RESERVE_MONTH': '202713'}), throwsStateError);
     expect(StardustReserve.voucherId(0), '0x0a67b0c1c48fd1ed0856b0f384ef7569fecd4c34aa4ab7366e8ae2d77c85a885');
