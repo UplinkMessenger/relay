@@ -204,12 +204,15 @@ class StardustGuardian implements StardustPause {
   /// The most any RPC says of [method]: the next nonce, which counts what is pending at each.
   Future<BigInt?> _most(String method, List<Object?> params) async => (await _all(method, params)).fold<BigInt?>(null, (most, v) => most == null || v > most ? v : most);
 
+  int? submittedNonce;
+
   @override
-  Future<String?> pause() async {
+  Future<String?> pause({int? minimumNonce}) async {
     try {
-      final nonce = await _most('eth_getTransactionCount', [address, 'pending']);
+      var nonce = await _most('eth_getTransactionCount', [address, 'pending']);
       final price = ChainFees.middle(await _all('eth_gasPrice', const []));
       if (nonce == null || price == null) return null;
+      if (minimumNonce != null && nonce < BigInt.from(minimumNonce)) nonce = BigInt.from(minimumNonce);
       final fees = ChainFees.bid(price, ChainFees.middle(await _all('eth_maxPriorityFeePerGas', const [])) ?? leastTip, ceiling, always: true)!;
       final tx = Eip1559Tx(
         chainId: chainId,
@@ -232,6 +235,7 @@ class StardustGuardian implements StardustPause {
         });
         if (got is String && got.toLowerCase() == hash) took = true;
       }
+      if (took) submittedNonce = nonce.toInt();
       return took ? hash : null;
     } catch (_) {
       return null;

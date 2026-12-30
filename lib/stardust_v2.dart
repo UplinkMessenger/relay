@@ -45,6 +45,7 @@ class StardustV2 {
     required this.walletOf,
     required this.kinds,
     this.launch,
+    this.freezeBlock,
     this.dataDir,
     this.alarm,
     this.guardians = const [],
@@ -61,6 +62,8 @@ class StardustV2 {
 
   final StardustV2Config config;
   final StardustLaunch? launch;
+  /// Testnet cutover. Keep observing up to the chosen block and retain new earnings unsigned.
+  final int? freezeBlock;
   final StardustV2Chain chain;
   final StardustSend payer;
   final Directory? dataDir;
@@ -235,7 +238,7 @@ class StardustV2 {
       'spending': wallet == null ? 0 : _spendingOf(wallet),
       'locked': kept,
       'held': held,
-      if (_stopped != null) 'paused': true,
+      if (_stopped != null || freezeBlock != null) 'paused': true,
     };
   }
 
@@ -312,6 +315,7 @@ class StardustV2 {
   }
 
   void _queue(String id, String wallet, int n, String why, String by, {int notBefore = 0, String? ref, String? move}) {
+    if (freezeBlock != null && notBefore == 0) notBefore = _now().millisecondsSinceEpoch;
     var left = n;
     while (left > 0) {
       final piece = min(left, config.maxPerClaim);
@@ -435,7 +439,7 @@ class StardustV2 {
   /// refusal's code. Asked again for the same thing while one is open, the same one is answered.
   Future<({String? error, Map<String, Object?>? answer})> ask(String id, Map<String, dynamic> j) async {
     if (_broken) return (error: 'off', answer: null);
-    if (_stopped != null) return (error: 'paused', answer: null);
+    if (_stopped != null || freezeBlock != null) return (error: 'paused', answer: null);
     final wallet = walletOf(id);
     if (wallet == null) return (error: 'no_wallet', answer: null);
     final q = kinds.quote(id, j);
@@ -496,7 +500,7 @@ class StardustV2 {
     final s = _spends[ask];
     if (s == null || s.who != id) return (error: 'bad_request', answer: null);
     if (s.state != 'asked') return (error: null, answer: _answer(s));
-    if (_stopped != null) return (error: 'paused', answer: null);
+    if (_stopped != null || freezeBlock != null) return (error: 'paused', answer: null);
     if (s.deadline * 1000 <= _now().millisecondsSinceEpoch) return (error: 'expired', answer: null);
     if (Secp256k1.signerOfDigest(s.digest(config.chainId, config.token), sig) != s.from) return (error: 'bad_wallet', answer: null);
     if (config.chainId == 143 && await chain.read(config.token, Abi.selector('paused()'), most: true) != BigInt.zero) {
@@ -505,7 +509,7 @@ class StardustV2 {
     await refresh(s.from);
     // Another request, unlink or alarm may have arrived while reading the chain.
     if (s.state != 'asked') return (error: null, answer: _answer(s));
-    if (_stopped != null) return (error: 'paused', answer: null);
+    if (_stopped != null || freezeBlock != null) return (error: 'paused', answer: null);
     if (walletOf(id)?.toLowerCase() != s.from) return (error: 'bad_wallet', answer: null);
     if (_nonces[s.from] == null) return (error: 'try_again', answer: null);
     if (s.nonce != _nextNonce(s.from)) {
@@ -566,7 +570,7 @@ class StardustV2 {
     if (_stopped != null) return;
     await _receipts();
     await _watch();
-    if (_stopped == null) await _sendMints();
+    if (_stopped == null && freezeBlock == null) await _sendMints();
   }
 
   /// A file named `stardust-v2-resume` in the data folder, put there once an alarm is looked into: v2 goes on.
@@ -708,7 +712,7 @@ class StardustV2 {
   Future<void> _watch() async {
     final head = await chain.head();
     if (head == null) return;
-    final last = head - config.deep;
+    final last = min(head - config.deep, freezeBlock ?? head);
     if (last < 0) return;
     var from = max(_scanned + 1, config.fromBlock);
     while (from <= last && _stopped == null) {
@@ -735,8 +739,16 @@ class StardustV2 {
     _stopped = words;
     _save();
     alarm?.call(words);
+    unawaited(_pauseBoth());
+  }
+
+  // Both calls share one emergency key. Pending nonces can lag on the RPCs.
+  Future<void> _pauseBoth() async {
+    final next = <String,int>{};
     for (final g in guardians) {
-      unawaited(g.pause().then((tx) => alarm?.call(tx == null ? 'Stardust v2 could not be paused with the guardian key: pause it by hand.' : 'Stardust v2 was paused with the guardian key (tx $tx).')));
+      final tx = g is StardustGuardian ? await g.pause(minimumNonce: next[g.address]) : await g.pause();
+      if (tx != null && g is StardustGuardian) next[g.address] = g.submittedNonce! + 1;
+      alarm?.call(tx == null ? 'Stardust v2 pause could not be submitted. Check both contracts immediately.' : 'Stardust v2 pause submitted (tx $tx). Check finality.');
     }
   }
 
@@ -888,7 +900,7 @@ class StardustV2 {
     'spender': payer.address,
     'deep': config.deep,
     ...?holdOut?.info(),
-    if (_stopped != null || _broken) 'paused': true,
+    if (_stopped != null || _broken || freezeBlock != null) 'paused': true,
   };
 
   /// For the admin page and the tests: everything waiting.

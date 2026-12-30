@@ -194,7 +194,8 @@ void main() {
   late Paused paused;
   late DateTime now;
 
-  StardustV2 make({StardustLaunch? launch}) => StardustV2(
+  StardustV2 make({StardustLaunch? launch, int? freezeBlock}) => StardustV2(
+    freezeBlock: freezeBlock,
     launch: launch,
     config: StardustV2Config(chainId: chain.network, rpc: const ['http://127.0.0.1:1'], token: token, bridge: bridge, signerKey: signerKey, payerKey: payerKey, fromBlock: 1000),
     chain: chain,
@@ -373,6 +374,22 @@ void main() {
       expect(chain.receipts.values, [1]);
       expect(alarms, isEmpty);
     });
+  });
+
+  test('migration stops at the agreed height and carries earnings across without signing', () async {
+    chain.block=1100;
+    final v=make(freezeBlock:1050);
+    expect(v.credit('a',12,'reward','relay'),isTrue);
+    await v.tick();
+    expect(chain.sent,isEmpty);
+    expect((await v.ask('a',{'kind':'shop','item':'x'})).error,'paused');
+    final j=jsonDecode(File('${dir.path}/stardust_v2.json').readAsStringSync());
+    expect(j['scanned'],1050);
+    final m=j['mints'].single;
+    expect(m['sig'],isNull);
+    expect(m['n'],12);
+    expect(m['notBefore'],greaterThan(0));
+    expect(make(freezeBlock:1050).broken,isFalse);
   });
 
   group('launch grants', () {

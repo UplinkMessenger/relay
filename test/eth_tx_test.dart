@@ -87,6 +87,9 @@ void main() {
       data: StardustGuardian.pauseCall,
     );
     expect(sent['a'], Eip712.hex0x(expected.signed(two)));
+    expect(guardian.submittedNonce,5);
+    expect(await guardian.pause(minimumNonce:6),isNot(hash));
+    expect(guardian.submittedNonce,6, reason:'A second emergency call must survive stale pending nonces');
     expect(guardian.address, '0x2b5ad5c4795c026514f8317c7a215e218dccd6cf');
   });
 

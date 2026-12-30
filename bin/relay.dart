@@ -115,6 +115,8 @@ Future<void> _main(List<String> args) async {
   final data = Directory(option('data', 'relay-data'));
   final mainnetStardust = int.tryParse(env['GHOST_STARDUST_CHAIN']?.trim() ?? '') == 143;
   final launch = env['GHOST_STARDUST_LAUNCH'] == '1';
+  final freezeBlock = env['GHOST_STARDUST_FREEZE_BLOCK'] == null ? null : int.parse(env['GHOST_STARDUST_FREEZE_BLOCK']!);
+  if (freezeBlock != null && (mainnetStardust || freezeBlock < 86764027)) throw StateError('Invalid testnet cutoff');
   if (launch && !mainnetStardust) throw StateError('The launch grant is mainnet only');
   final handles = Handles(dataDir: data, config: HandlesConfig.fromEnvironment(env), verbose: verbose, welcome: mainnetStardust ? 0 : Handles.welcomeSouls);
   // Waking a closed iPhone (pushes.dart): Apple's key from the environment (GHOST_APNS_KEY_FILE and the rest);
@@ -442,6 +444,7 @@ Future<void> _main(List<String> args) async {
   // spender, with the chain's coin for gas). Earnings are minted to wallets, spends and sends are signed by them, and
   // an account's kept Stardust moves to its wallet the moment it links one. Withdrawing and depositing stop.
   final v2Config = StardustV2Config.from(env, stardustConfig);
+  if (freezeBlock != null && v2Config?.chainId != 10143) throw StateError('Testnet v2 needed for cutover');
   if (mainnetStardust) {
     if (v2Config == null || stardustConfig == null || locks == null || !launch || v2Config.chainId != 143) {
       throw StateError('Incomplete Stardust mainnet configuration');
@@ -451,7 +454,7 @@ Future<void> _main(List<String> args) async {
   final payer = v2Config == null ? null : PayerKey(chainId: v2Config.chainId, rpc: v2Config.rpc, key: v2Config.payerKey);
   // Tips on messages and paid first messages (stardust_hold.dart, GMFB-161), with v2 on and GHOST_STARDUST_HOLD_KEY_FILE
   // and GHOST_STARDUST_TREASURY set: the hold wallet's own key pays on what it holds, and needs the chain's coin for gas.
-  final holdConfig = StardustHoldConfig.from(env, v2Config);
+  final holdConfig = freezeBlock != null || mainnetStardust ? null : StardustHoldConfig.from(env, v2Config);
   // Stardust v2, once made below: the hold pays nothing out while it is stopped.
   StardustV2? v2Made;
   final hold = stardust == null || v2Config == null || holdConfig == null
@@ -476,6 +479,7 @@ Future<void> _main(List<String> args) async {
           chain: RpcChainV2(v2Config.rpc),
           payer: payer!,
           walletOf: stardust.walletOf,
+          freezeBlock: freezeBlock,
           launch: launch ? StardustLaunch(accountOf: accounts.accountOf, phoneKeyOf: handles.phoneKeyOf) : null,
           kinds: StardustKindsOf(
             shop: handles.shopQuote,
