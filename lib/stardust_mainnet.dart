@@ -42,7 +42,7 @@ Future<void> verifyMainnetProofs(ProofsConfig config, String payer, RpcChain cha
 }
 
 const stardustGasWallet = '0xe960525a3073300df4918dc6883efff60ae99b0d';
-const stardustSafe = '0x39fe23cbfab7df7df07940749596dc210bae6d06';
+const stardustSafe = StardustPilot.safe;
 
 // Membership is compared as a sorted set. Do not log signer addresses.
 bool usernameSafeOwners(Object? value) {
@@ -57,6 +57,14 @@ bool usernameSafeOwners(Object? value) {
   }
   owners.sort();
   return Eip712.hex0x(keccak256(Eip712.unhex(owners.join()))) == '0x9050b9a2db32a2b52a34d5e44d35cdf6ce0926f287c220ddd5a2fa013258efc6';
+}
+
+bool approvedStardustDailyLimit(List<Object?>? values, int providers) {
+  if (values == null || providers < 2 || values.length != providers || values.toSet().length != 1) return false;
+  final value = values.first;
+  if (value is! String || !RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(value)) return false;
+  final limit = BigInt.parse(value);
+  return limit == StardustPilot.rewardUnits || limit == StardustPilot.rewardUnits + StardustPilot.units;
 }
 
 /// Checked before a sweep, signature, timer or HTTP listener can run. Only
@@ -164,7 +172,13 @@ Future<void> verifyMainnetStardust(StardustV2Config c, Map<String, String> env, 
   await word(c.bridge, 'token()', c.token);
   await word(c.bridge, 'signer()', signer);
   await word(c.bridge, 'maxPerClaim()', '50000000000000000000000');
-  await word(c.bridge, 'dailyMintCap()', '500000000000000000000000');
+  // The scheduled bridge change must not require enabling the sale. Only the
+  // original and the one approved pilot ceiling can admit the mainnet relay.
+  final daily = await chain.ask('eth_call', [
+    {'to': c.bridge, 'data': Eip712.hex0x(Abi.selector('dailyMintCap()'))},
+    'finalized',
+  ]);
+  require(approvedStardustDailyLimit(daily, c.rpc.length), 'dailyMintCap()');
   await word(c.bridge, 'hardDailyCap()', '5000000000000000000000000');
   final snapshot = env['GHOST_STARDUST_SNAPSHOT_HASH'] ?? '';
   require(RegExp(r'^0x[0-9a-f]{64}$').hasMatch(snapshot) && BigInt.parse(snapshot) > BigInt.zero, 'snapshot');

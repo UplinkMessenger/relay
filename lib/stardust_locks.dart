@@ -85,6 +85,9 @@ class StardustLocks {
     told(id);
   }
 
+  /// Additional unissued obligations independent of the balances in handles.
+  BigInt get outstanding => _locks.values.expand((group) => group).fold(BigInt.zero, (total, lock) => total + BigInt.from(lock.n));
+
   /// All [id] has locked.
   int lockedOf(String id) => (_locks[id] ?? const <Lock>[]).fold(0, (s, l) => s + l.n);
 

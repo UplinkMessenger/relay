@@ -691,6 +691,28 @@ the guardian pausing the contract, `--guardian-key`) and needs Foundry's `cast` 
 testnet against these addresses. Never run it against a bridge a relay is watching: that relay's alarm would stop it
 and pause the contract.
 
+### One-time Stardust inventory pilot
+
+The account relay can issue **one 50,000 SDUST voucher to the existing 2-of-3 Safe** on Monad mainnet. The sale has no mint authority. There is no API for requesting stock or choosing a recipient, and no recurring authorization. The operator settings below are disabled by default.
+
+1. Update the account relay before the bridge limit changes. Keep the pilot settings unset. Startup accepts the existing 500,000 daily refill or the specifically approved 550,000 refill, each with a 50,000 per-claim maximum. The relay independently limits user rewards to their original 500,000 refill per day using finalized chain time. It never increases the reward budget because the shared bridge limit rose.
+2. Verify the sale on two providers. Compare its deployed address and full runtime Keccak-256 with the constants in `lib/stardust_pilot.dart`. Verify the existing Safe and guardian, both assets, the 2,000 rate, the permanent proceeds address, the rolling delivery limit, the 50,000 lifetime pilot limit, an empty sale balance and paused state. Publish the allocation and approval records separately from the private relay ledger.
+3. After the timelocked change is accepted, wait for `mintable()` to reach 550,000 SDUST. Wait for pending user rewards to settle. Have the Safe execute `approvePilot(uint256)` on the sale with the **current UTC month as YYYYMM**. Record the confirmed chain transaction hash. A proposal hash does not establish execution.
+4. Set the following four variables together on the single issuing relay and restart it. Setting these variables permits automatic submission of the approved allocation after all checks succeed. Every live deployment must have an independent review before this step.
+
+| Variable | Value |
+| --- | --- |
+| `GHOST_STARDUST_PILOT_SALE` | Verified contract address matching the relay's pin |
+| `GHOST_STARDUST_PILOT_RUNTIME` | Full verified runtime Keccak-256 including the 0x prefix |
+| `GHOST_STARDUST_PILOT_MONTH` | UTC YYYYMM approved by the Safe |
+| `GHOST_STARDUST_PILOT_APPROVAL` | Successful Safe execution transaction hash including the 0x prefix |
+
+The relay checks the approval event and contract state through two providers at a common finalized height. It reserves existing balances, locks, outstanding reward jobs, unused launch bonus slots and a further 500,000 SDUST of headroom under the supply cap. It records the approved attempt under `salePilot` in `stardust_v2.json` before handing a voucher to the payer. Its deadline is at most ten minutes ahead and never reaches the next month. The constant voucher ID is `0xb1d50e672f969df7a38c1ab5942fc979f2d3c9a5569942fa451e1659f22dbd77`. One lifetime voucher keeps issuance below the rolling and monthly limits. Any expansion needs a separate reviewed implementation and approval.
+
+After confirmation, check the recorded `claimedBlock`, transaction, bridge `Claimed` event and zero-address token transfer to the Safe. Independently reconcile total supply and the Safe's credit before funding the still-paused sale from the Safe and approving activation separately. Remove all pilot settings and restart. Keep the updated watcher and intact ledger. It continues recognizing that claim while issuance is disabled. Never publish the private ledger or any signed material.
+
+**Interrupted submission.** An ambiguous send stays pending. Reconcile the exact ID, payer, transaction and receipts on both providers before any retry. Only after the previous deadline is finalized and the bridge ID is still open may the operator set `GHOST_STARDUST_PILOT_RETRY_AFTER` to the prior record's exact Unix deadline in seconds. Keep the four verified settings above. If the month changed, the Safe must first execute a new monthly approval and the operator must update both month and approval hash. This reuses the same global voucher ID. A claim or cancellation prevents further issuance. Never delete an attempt or assign a replacement ID.
+
 ## On our server
 
 **Deploy the relay before any app that deletes an account from a removed device** (the `web` branch's change; the

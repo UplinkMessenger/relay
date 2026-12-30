@@ -10,6 +10,7 @@ import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
 part 'stardust_launch.dart';
+part 'stardust_pilot.dart';
 part 'stardust_registration.dart';
 
 /// Stardust v2: the chain is the only ledger. The design is the app's docs/payments/stardust-token.md, "v2"; the contracts are
@@ -47,6 +48,7 @@ class StardustV2 {
     this.connectedIds,
     required this.kinds,
     this.launch,
+    this.pilot,
     this.freezeBlock,
     this.dataDir,
     this.alarm,
@@ -64,6 +66,7 @@ class StardustV2 {
 
   final StardustV2Config config;
   final StardustLaunch? launch;
+  final StardustPilot? pilot;
   /// Testnet cutover. Keep observing up to the chosen block and retain new earnings unsigned.
   final int? freezeBlock;
   final StardustV2Chain chain;
@@ -117,6 +120,9 @@ class StardustV2 {
 
   // Kept in stardust_v2.json.
   final Map<String, _Mint> _mints = {};
+  final List<_PilotAttempt> _pilotHistory = [];
+  int _pilotNext = 0;
+  _RewardBudget? _rewardBudget;
   final Map<String, _Spend> _spends = {};
   final Map<String, List<Map<String, Object?>>> _moved = {};
   final Map<String, MovePlan> _planned = {};
@@ -182,6 +188,7 @@ class StardustV2 {
         throw StateError('mainnet requires its own ledger');
       }
       _validateLaunch(mints.values);
+      _loadPilot(j, mints.values);
       _mints.addAll(mints);
       _spends.addAll(spends);
       _moved.addAll(moved);
@@ -203,6 +210,8 @@ class StardustV2 {
       ..writeAsStringSync(jsonEncode({
         'v': 2,
         'mints': [for (final m in _mints.values) m.toJson()],
+        'rewardBudget': ?_rewardBudget?.json(),
+        if (_pilotHistory.isNotEmpty) 'salePilot': [for (final attempt in _pilotHistory) attempt.json()],
         'spends': [for (final s in _spends.values) s.toJson()],
         'moved': _moved,
         'planned': {for (final e in _planned.entries) e.key: e.value.toJson()},
@@ -595,6 +604,7 @@ class StardustV2 {
     await _receipts();
     await _watch();
     if (_stopped == null && freezeBlock == null) await _sendMints();
+    if (_stopped == null && freezeBlock == null && pilot != null) await _pilotTick(pilot!);
   }
 
   /// A file named `stardust-v2-resume` in the data folder, put there once an alarm is looked into: v2 goes on.
@@ -648,6 +658,20 @@ class StardustV2 {
       }
       budget = await chain.read(config.bridge, Abi.selector('mintable()'));
       if (budget == null) return;
+      final pendingPilot = _pilotHistory.lastOrNull;
+      if (pendingPilot != null && pendingPilot.claimedBlock == null && at <= pendingPilot.deadline) {
+        budget -= StardustPilot.units;
+      }
+      // A larger shared bridge limit never increases the reward budget.
+      final rewards = _rewardBudget?.available(at * 1000) ?? StardustPilot.rewardUnits;
+      if (budget > rewards) budget = rewards;
+      // Keep previously signed vouchers ahead of new work. They may already
+      // be in a block whose finality the watcher has not observed yet.
+      final pending = due.where((m) => m.sig != null).toList();
+      if (pending.isNotEmpty) {
+        due.removeWhere((m) => m.sig != null);
+        due.insertAll(0, pending);
+      }
     }
     var submitted = 0;
     for (final m in due) {
@@ -655,7 +679,10 @@ class StardustV2 {
       if (m.bonus != null && !_launchReady(m)) continue;
       if (budget != null) {
         final amount = BigInt.from(m.n) * unit;
-        if (amount > budget) continue;
+        if (amount > budget) {
+          if (m.sig != null) return;
+          continue;
+        }
         budget -= amount;
       }
       if (_stopped != null) return;
@@ -746,8 +773,13 @@ class StardustV2 {
       if (logs == null) break;
       logs.sort((a, b) => a.block != b.block ? a.block.compareTo(b.block) : a.index.compareTo(b.index));
       var done = to;
+      int? at;
+      if (config.chainId == 143 && logs.any((l) => l.address.toLowerCase() == config.bridge && l.topics.firstOrNull?.toLowerCase() == claimedTopic)) {
+        at = await chain.blockTime(to);
+        if (at == null) break;
+      }
       for (final log in logs) {
-        if (!_take(log, moved)) {
+        if (!_take(log, moved, logs, at)) {
           done = log.block - 1;
           break;
         }
@@ -797,7 +829,7 @@ class StardustV2 {
   }
 
   /// Takes one log in: false where it sounded an alarm and nothing after it is to be read.
-  bool _take(ChainLog log, Set<String> moved) {
+  bool _take(ChainLog log, Set<String> moved, List<ChainLog> batch, int? finalizedAt) {
     if (log.removed || log.topics.isEmpty) return true;
     final address = log.address.toLowerCase(), topic = log.topics.first.toLowerCase();
     if (_alarmed.contains(log.key)) return true;
@@ -818,6 +850,7 @@ class StardustV2 {
     }
     if (address == config.bridge && topic == claimedTopic && log.topics.length == 3) {
       final id = log.topics[1].toLowerCase();
+      if (config.chainId == 143 && id == StardustPilot.id) return _takePilot(log, batch);
       final m = _mints.values.where((m) => m.id == id || m.ids.contains(id)).firstOrNull;
       final amount = _words(log.data, 1)?.single;
       if (m == null) {
@@ -827,6 +860,11 @@ class StardustV2 {
       if (_addressOf(log.topics[2]) != m.to || amount != BigInt.from(m.n) * unit || m.state == 'claimed') {
         _stop(log.key, 'A Stardust v2 voucher was claimed for another wallet or amount than signed, or twice: $id (tx ${log.tx}). v2 stopped here; pause the contracts.');
         return false;
+      }
+      if (config.chainId == 143) {
+        final ms = finalizedAt! * 1000;
+        final remaining = (_rewardBudget?.available(ms) ?? StardustPilot.rewardUnits) - amount!;
+        _rewardBudget = _RewardBudget(max(ms, _rewardBudget?.at ?? 0), remaining.isNegative ? BigInt.zero : remaining);
       }
       m.state = 'claimed';
       _touch(m.to);
