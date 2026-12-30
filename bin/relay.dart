@@ -485,6 +485,7 @@ Future<void> _main(List<String> args) async {
           chain: RpcChainV2(v2Config.rpc),
           payer: payer!,
           walletOf: stardust.walletOf,
+          connectedIds: handles.connectedIds,
           freezeBlock: freezeBlock,
           launch: launch ? StardustLaunch(accountOf: accounts.accountOf, phoneKeyOf: handles.phoneKeyOf) : null,
           kinds: StardustKindsOf(

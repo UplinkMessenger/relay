@@ -261,6 +261,9 @@ class Handles {
   /// Says [id]'s Stardust to it again (its locks changed).
   void tellSouls(String id) => _here[id]?.call(_soulsMessage(id));
 
+  /// Only active accounts need live wallet updates.
+  Iterable<String> connectedIds() => _here.keys;
+
   /// Says [what] to every device of [id] that is here.
   void sayTo(String id, Map<String, Object?> what) => _here[id]?.call(what);
 

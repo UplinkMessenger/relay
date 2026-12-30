@@ -43,6 +43,7 @@ class StardustV2 {
     required this.chain,
     required this.payer,
     required this.walletOf,
+    this.connectedIds,
     required this.kinds,
     this.launch,
     this.freezeBlock,
@@ -70,6 +71,9 @@ class StardustV2 {
 
   /// stardust_bridge.dart: the wallet [id] linked, or null.
   final String? Function(String id) walletOf;
+
+  /// Connected installs only. Never look up balances for arbitrary log addresses.
+  final Iterable<String> Function()? connectedIds;
 
   /// What a spend or a send is for, and what happens once it is final (handles.dart, vpn_authority.dart).
   final StardustKinds kinds;
@@ -264,9 +268,27 @@ class StardustV2 {
   void _freshen(String id, String wallet) {
     final b = _balances[wallet];
     if (b != null && !b.stale(_now())) return;
-    unawaited(refresh(wallet).then((changed) {
-      if (changed) tell?.call(id);
-    }));
+    // A transfer can land while a previous display read is in flight.
+    // Serialize these reads per wallet. A touched wallet gets another pass
+    // so that the older RPC reply cannot win the race.
+    if (_reading.add(wallet)) unawaited(_readForDisplay(id, wallet));
+  }
+
+  final _reading = <String>{};
+  final _readAgain = <String>{};
+
+  Future<void> _readForDisplay(String id, String wallet) async {
+    var changed = false;
+    try {
+      do {
+        _readAgain.remove(wallet);
+        changed = await refresh(wallet) || changed;
+      } while (_readAgain.contains(wallet) && walletOf(id) == wallet);
+      if (changed && walletOf(id) == wallet) tell?.call(id);
+    } finally {
+      _reading.remove(wallet);
+      _readAgain.remove(wallet);
+    }
   }
 
   /// Reads the balance of [id]'s wallet first where none is known here or it is old, so an answer given at once over
@@ -293,6 +315,7 @@ class StardustV2 {
   }
 
   void _touch(String wallet) {
+    if (_reading.contains(wallet)) _readAgain.add(wallet);
     _balances[wallet]?.at = DateTime.fromMillisecondsSinceEpoch(0);
     _nonces[wallet]?.at = DateTime.fromMillisecondsSinceEpoch(0);
   }
@@ -714,6 +737,7 @@ class StardustV2 {
     if (head == null) return;
     final last = min(head - config.deep, freezeBlock ?? head);
     if (last < 0) return;
+    final moved = <String>{};
     var from = max(_scanned + 1, config.fromBlock);
     while (from <= last && _stopped == null) {
       final to = min(last, from + config.window - 1);
@@ -722,7 +746,7 @@ class StardustV2 {
       logs.sort((a, b) => a.block != b.block ? a.block.compareTo(b.block) : a.index.compareTo(b.index));
       var done = to;
       for (final log in logs) {
-        if (!_take(log)) {
+        if (!_take(log, moved)) {
           done = log.block - 1;
           break;
         }
@@ -730,6 +754,17 @@ class StardustV2 {
       _scanned = done;
       _save();
       from = done + 1;
+    }
+    // Ordinary ERC-20 transfers have no Uplink spend record to notify the
+    // recipient. Read once per connected wallet after the finalized batch.
+    // Never infer a balance from a log or hold up the watcher on RPC reads.
+    if (moved.isNotEmpty && _stopped == null && tell != null) {
+      for (final id in connectedIds?.call() ?? const <String>[]) {
+        final wallet = walletOf(id);
+        if (wallet != null && moved.contains(wallet.toLowerCase())) {
+          _freshen(id, wallet);
+        }
+      }
     }
     _spends.removeWhere((_, s) => (s.state == 'done' || s.state == 'failed') && _now().millisecondsSinceEpoch - s.at > doneKept.inMilliseconds);
   }
@@ -761,7 +796,7 @@ class StardustV2 {
   }
 
   /// Takes one log in: false where it sounded an alarm and nothing after it is to be read.
-  bool _take(ChainLog log) {
+  bool _take(ChainLog log, Set<String> moved) {
     if (log.removed || log.topics.isEmpty) return true;
     final address = log.address.toLowerCase(), topic = log.topics.first.toLowerCase();
     if (_alarmed.contains(log.key)) return true;
@@ -769,6 +804,8 @@ class StardustV2 {
       final from = _addressOf(log.topics[1]), to = _addressOf(log.topics[2]);
       _touch(from);
       _touch(to);
+      moved.add(from);
+      moved.add(to);
       // Out of the hold wallet (stardust_hold.dart): only what it paid on itself, else Stardust stops as for a spend
       // this relay never submitted.
       final hold = holdOut;

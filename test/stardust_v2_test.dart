@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -27,6 +28,7 @@ class FakeChain implements StardustV2Chain, StardustSend {
   final Map<String, BigInt> balances = {}, nonces = {};
   final Set<String> used = {};
   final Map<String, int> receipts = {};
+  final pauseOnce = <String, Completer<void>>{};
   final List<(String, String, List<int>, String)> _pool = [];
   final List<String> sent = [];
   bool refuseSends = false, pausedV1 = false;
@@ -138,7 +140,12 @@ class FakeChain implements StardustV2Chain, StardustSend {
     final sel = Eip712.hex0x(data.sublist(0, 4));
     final who = data.length < 36 ? '' : '0x${Eip712.hex0x(data.sublist(4 + 12, 36)).substring(2)}';
     if (sel == Eip712.hex0x(Abi.selector('mintable()'))) return remaining;
-    if (sel == Eip712.hex0x(Abi.selector('balanceOf(address)'))) return balances[who] ?? BigInt.zero;
+    if (sel == Eip712.hex0x(Abi.selector('balanceOf(address)'))) {
+      final amount = balances[who] ?? BigInt.zero;
+      final pause = pauseOnce.remove(who);
+      if (pause != null) await pause.future;
+      return amount;
+    }
     if (sel == Eip712.hex0x(Abi.selector('nonces(address)'))) return nonces[who] ?? BigInt.zero;
     if (sel == Eip712.hex0x(Abi.selector('totalSupply()'))) return balances.values.fold<BigInt>(BigInt.zero, (a, b) => a + b);
     if (sel == Eip712.hex0x(Abi.selector('paused()'))) return pausedV1 ? BigInt.one : BigInt.zero;
@@ -194,7 +201,9 @@ void main() {
   late Paused paused;
   late DateTime now;
 
-  StardustV2 make({StardustLaunch? launch, int? freezeBlock}) => StardustV2(
+  StardustV2 make({StardustLaunch? launch, int? freezeBlock, Set<String>? online, void Function(String id)? tell}) => StardustV2(
+    connectedIds: online == null ? null : () => online,
+    tell: tell,
     freezeBlock: freezeBlock,
     launch: launch,
     config: StardustV2Config(chainId: chain.network, rpc: const ['http://127.0.0.1:1'], token: token, bridge: bridge, signerKey: signerKey, payerKey: payerKey, fromBlock: 1000),
@@ -284,6 +293,75 @@ void main() {
         '0x4b4687cc0000000000000000000000007e5f4552091a69125d5dfcb7b8c2659029395bdf0000000000000000000000002b5ad5c4795c026514f8317c7a215e218dccd6cf0000000000000000000000000000000000000000000000056bc75e2d631000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000006955b90000000000000000000000000000000000000000000000000000000000000000c000000000000000000000000000000000000000000000000000000000000000416ccb6b8601b48d9c8760517290b8e434153e54f99acf3a8c85f16fa8d4feec9d63057148ca2fad081262993fe426a63ac4e1b17a7a4624c2b4342ef04444759f1c00000000000000000000000000000000000000000000000000000000000000',
       );
     });
+  });
+
+  Future<void> transfer(int n) async {
+    await chain.sendAs(alice, token, [
+      ...Abi.selector('transfer(address,uint256)'),
+      ...Eip712.addressWord(bob),
+      ...Eip712.uintWord(BigInt.from(n) * StardustV2.unit),
+    ]);
+  }
+
+  test('a direct 10,000 SDUST transfer updates both open accounts after finality, without reconnecting', () async {
+    final updates = <String, List<int>>{};
+    late final StardustV2 v;
+    v = make(online: {'a', 'b', 'c'}, tell: (id) {
+      (updates[id] ??= []).add(v.said(id, 0)!['balance'] as int);
+    });
+    chain.balances[alice] = BigInt.from(13000) * StardustV2.unit;
+    chain.balances[bob] = BigInt.from(1495) * StardustV2.unit;
+    await v.fresh('a');
+    await v.fresh('b');
+    expect(v.usable('b'), 1495);
+    await transfer(10000);
+    chain.mine();
+    await v.tick();
+    expect(updates, isEmpty);
+    chain.deepen();
+    await v.tick();
+    await Future<void>.delayed(Duration.zero);
+    expect(updates, {'a': [3000], 'b': [11495]});
+    expect(v.usable('b'), 11495);
+    await v.tick();
+    await Future<void>.delayed(Duration.zero);
+    expect(updates['b'], [11495]);
+  });
+
+  test('a read started before the transfer cannot overwrite the final balance', () async {
+    final updates = <int>[];
+    late final StardustV2 v;
+    v = make(online: {'b'}, tell: (id) => updates.add(v.usable(id)));
+    chain.balances[alice] = BigInt.from(10) * StardustV2.unit;
+    chain.balances[bob] = BigInt.from(20) * StardustV2.unit;
+    final pending = chain.pauseOnce[bob] = Completer<void>();
+    v.said('b', 0);
+    await transfer(8);
+    chain.mine();
+    chain.deepen();
+    await v.tick();
+    pending.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(updates, [28]);
+    expect(v.usable('b'), 28);
+  });
+
+  test('two direct transfers in one block notify a connected recipient once, skipping the offline sender', () async {
+    final updates = <String>[];
+    final v = make(online: {'b', 'c'}, tell: updates.add);
+    chain.balances[alice] = BigInt.from(40) * StardustV2.unit;
+    await v.fresh('a');
+    await v.fresh('b');
+    await transfer(12);
+    await transfer(15);
+    chain.mine();
+    chain.deepen();
+    await v.tick();
+    await Future<void>.delayed(Duration.zero);
+    expect(updates, ['b']);
+    expect(v.usable('b'), 27);
+    await v.fresh('a');
+    expect(v.usable('a'), 13);
   });
 
   test('fresh: a balance never read is read before an answer over HTTP (POST /stardust/souls)', () async {
