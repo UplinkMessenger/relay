@@ -64,7 +64,7 @@ bool approvedStardustDailyLimit(List<Object?>? values, int providers) {
   final value = values.first;
   if (value is! String || !RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(value)) return false;
   final limit = BigInt.parse(value);
-  return limit == StardustPilot.rewardUnits || limit == StardustPilot.rewardUnits + StardustPilot.units;
+  return limit == StardustPilot.rewardUnits;
 }
 
 /// Checked before a sweep, signature, timer or HTTP listener can run. Only
@@ -172,8 +172,8 @@ Future<void> verifyMainnetStardust(StardustV2Config c, Map<String, String> env, 
   await word(c.bridge, 'token()', c.token);
   await word(c.bridge, 'signer()', signer);
   await word(c.bridge, 'maxPerClaim()', '50000000000000000000000');
-  // The scheduled bridge change must not require enabling the sale. Only the
-  // original and the one approved pilot ceiling can admit the mainnet relay.
+  // Only the existing 500k budget is valid. A pending proposal must not
+  // stop normal user payouts, but it blocks the pilot until cancelled.
   final daily = await chain.ask('eth_call', [
     {'to': c.bridge, 'data': Eip712.hex0x(Abi.selector('dailyMintCap()'))},
     'finalized',

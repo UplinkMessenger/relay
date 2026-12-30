@@ -134,6 +134,21 @@ class StardustPilot {
     return block;
   }
 
+  // The Safe must have cancelled the increase before approving the pilot.
+  // Check the approval block, the reconciled snapshot and the latest state.
+  Future<void> _bridgeLimits(String block) async {
+    final terms = {
+      'dailyMintCap()': rewardUnits,
+      'maxPerClaim()': units,
+      'pendingMaxPerClaim()': BigInt.zero,
+      'pendingDailyMintCap()': BigInt.zero,
+      'pendingLimitsAt()': BigInt.zero,
+    };
+    for (final entry in terms.entries) {
+      _check(await _wordAt(bridge, entry.key, block) == entry.value, entry.key);
+    }
+  }
+
   /// Read only the same finalized block on both nodes. The watcher must have
   /// covered that block. Never spend predicted refill or anticipated burns.
   Future<_PilotAttempt> _proof(StardustV2Config config, int scanned, int now, _PilotAttempt? prior) async {
@@ -146,6 +161,8 @@ class StardustPilot {
     _check((head.time - now).abs() <= 60 && _period(head.time) == month && _period(now) == month, 'chain time');
     _check(prior == null || head.time > prior.deadline, 'existing voucher');
     final approvedAt = await _approvalBlock(height);
+    await _bridgeLimits(_number(approvedAt));
+    await _bridgeLimits(block);
     final code = await _hex('eth_getCode', [sale, block]);
     _check(code.length > 2 && Eip712.hex0x(keccak256(Eip712.unhex(code))) == runtime, 'runtime');
     _check(safeOwners(await _call(safe, 'getOwners()', block)), 'Safe owners');
@@ -161,10 +178,8 @@ class StardustPilot {
       (token, 'cap()', _cap),
       (bridge, 'token()', BigInt.parse(token)),
       (bridge, 'signer()', BigInt.parse(Secp256k1.addressOfScalar(config.signerKey))),
-      (bridge, 'maxPerClaim()', units),
-      (bridge, 'dailyMintCap()', rewardUnits + units),
       (bridge, 'hardDailyCap()', BigInt.from(5000000) * StardustV2.unit),
-      (bridge, 'mintable()', rewardUnits + units),
+      (bridge, 'mintable()', rewardUnits),
       (sale, 'token()', BigInt.parse(token)),
       (sale, 'usdc()', BigInt.parse(usdc)),
       (sale, 'treasury()', BigInt.parse(treasury)),
@@ -195,7 +210,8 @@ class StardustPilot {
     for (final at in [block, 'latest']) {
       _check(await _wordAt(bridge, 'statusOf(bytes32)', at, id.substring(2)) == BigInt.zero, 'used ID');
     }
-    _check(await _wordAt(bridge, 'mintable()', 'latest') == rewardUnits + units, 'remaining bridge capacity');
+    await _bridgeLimits('latest');
+    _check(await _wordAt(bridge, 'mintable()', 'latest') == rewardUnits, 'remaining bridge capacity');
     final expires = min(head.time + 600, DateTime.utc(month ~/ 100, month % 100 + 1).millisecondsSinceEpoch ~/ 1000 - 1);
     return _PilotAttempt(sale, runtime, approval, month, approvedAt, height, head.hash, head.time, supply, expires);
   }
@@ -376,13 +392,14 @@ extension _Inventory on StardustV2 {
       final ms = _now().millisecondsSinceEpoch;
       final seconds = ms ~/ 1000;
       if ((attempt.time - seconds).abs() > 60 || seconds + 30 >= attempt.deadline || StardustPilot._period(seconds) != pilot.month) return;
-      final liabilities = _pilotObligations(pilot, ms);
+      // User jobs might have arrived or matured while waiting on the RPCs.
+      final liabilities = _pilotObligations(pilot, max(ms, attempt.time * 1000));
       if (liabilities == null) return;
       attempt.outstanding = liabilities;
       if (!attempt.fits) throw const _PilotWait('supply headroom');
       final voucher = Voucher(to: StardustPilot.safe, amount: StardustPilot.units, id: Eip712.unhex(StardustPilot.id), deadline: attempt.deadline);
-      // One fixed 50k claim for the lifetime of this pilot is stricter than
-      // the proposed 2M rolling and 60M/month limits. No automatic refill.
+      // Only one 50k pilot claim from the existing 500k. While it is in
+      // flight the sender leaves at most 450k available to new jobs.
       _pilotHistory.add(attempt);
       try {
         _save();

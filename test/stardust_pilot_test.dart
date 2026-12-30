@@ -28,7 +28,7 @@ final _signer = List<int>.generate(32, (i) => i + 1);
 final _payer = List<int>.generate(32, (i) => i + 50);
 final _unit = StardustV2.unit;
 final _stock = StardustPilot.units;
-final _capacity = BigInt.from(550000) * _unit;
+final _capacity = BigInt.from(500000) * _unit;
 
 class _World {
   final dir = Directory.systemTemp.createTempSync('pilot-');
@@ -43,6 +43,8 @@ class _World {
   String approval = _approval;
   int get seconds => now.millisecondsSinceEpoch ~/ 1000;
   int rpcCalls = 0;
+  final overrides = <(String, String), BigInt>{};
+  void Function()? duringProof;
   String? bad;
   BigInt owed = BigInt.from(10);
   late final file = File('${dir.path}/stardust_v2.json');
@@ -104,6 +106,9 @@ class _World {
           'signer()': BigInt.parse(chain.signer),
           'maxPerClaim()': _stock,
           'dailyMintCap()': _capacity,
+          'pendingMaxPerClaim()': BigInt.zero,
+          'pendingDailyMintCap()': BigInt.zero,
+          'pendingLimitsAt()': BigInt.zero,
           'hardDailyCap()': BigInt.from(5000000) * _unit,
           'mintable()': chain.remaining!,
           'usdc()': BigInt.parse(StardustPilot.usdc),
@@ -122,6 +127,13 @@ class _World {
           'statusOf(bytes32)': chain.used.contains(StardustPilot.id) ? BigInt.one : BigInt.zero,
         };
         final key = expected.keys.singleWhere((k) => data.startsWith(Eip712.hex0x(Abi.selector(k))));
+        if (key == 'mintable()' && args.last == 'latest') {
+          final action = duringProof;
+          duringProof = null;
+          action?.call();
+        }
+        final value = overrides[(key, args.last as String)];
+        if (value != null) return _word(value);
         if (changed == key) return _word(expected[key]! + BigInt.one);
         return _word(expected[key]!);
       default:
@@ -169,13 +181,67 @@ void main() {
     }
     for (final size in [499999, 500000, 550000, 550001, 2500000]) {
       final limit = _word(BigInt.from(size) * _unit);
-      expect(approvedStardustDailyLimit([limit, limit], 2), size == 500000 || size == 550000);
+      expect(approvedStardustDailyLimit([limit, limit], 2), size == 500000);
       expect(approvedStardustDailyLimit([limit], 2), isFalse);
     }
-    expect(approvedStardustDailyLimit([_word(_capacity), _word(StardustPilot.rewardUnits)], 2), isFalse);
+    expect(approvedStardustDailyLimit([_word(_capacity), _word(_capacity + _stock)], 2), isFalse);
     await world.open(enabled: false).tick();
     expect(world.rpcCalls, 0);
     expect(world.chain.sent, isEmpty);
+  });
+
+  test('December authorization uses the unchanged bridge and reserves exactly 50k until finality', () async {
+    world.now = DateTime.utc(2026, 12, 30, 16);
+    world.month = 202612;
+    await world.open().tick();
+    expect(world.history.single['month'], 202612);
+    final waiting = world.open(enabled: false);
+    expect(waiting.credit('a', 500000, 'reward', 'test'), isTrue);
+    await waiting.tick();
+    // One pilot claim in flight and only nine additional reward vouchers.
+    expect(world.chain.sent, hasLength(10));
+    world.chain
+      ..mine()
+      ..deepen();
+    world.chain.remaining = BigInt.zero;
+    await waiting.tick();
+    expect(world.chain.balances[_user], BigInt.from(450000) * _unit);
+    expect(world.chain.balances[_safe], _stock);
+    expect(world.chain.sent, hasLength(10));
+    expect(world.alarms, isEmpty);
+  });
+
+  test('a pending limit or increase on either side of the approval blocks stock', () async {
+    for (final at in [_hex(999), _hex(1000), 'latest']) {
+      for (final (name, value) in [
+        ('dailyMintCap()', _capacity + _stock),
+        ('maxPerClaim()', _stock + BigInt.one),
+        ('pendingLimitsAt()', BigInt.one),
+        ('pendingMaxPerClaim()', _stock),
+        ('pendingDailyMintCap()', _capacity + _stock),
+        if (at != _hex(999)) ('mintable()', _capacity - BigInt.one),
+      ]) {
+        world.overrides[(name, at)] = value;
+        await world.open().tick();
+        expect(world.chain.sent, isEmpty, reason: '$name at $at');
+        expect(world.history, isEmpty);
+        world.overrides.clear();
+      }
+    }
+  });
+
+  test('a user payout arriving during approval reads takes priority over a fully funded pilot', () async {
+    final v = world.open();
+    world.duringProof = () => v.credit('a', 250, 'reward', 'test');
+    await v.tick();
+    expect(world.chain.sent, hasLength(1));
+    expect(world.history, isEmpty);
+    world.chain
+      ..mine()
+      ..deepen();
+    await v.tick();
+    expect(world.chain.balances[_user], BigInt.from(250) * _unit);
+    expect(world.chain.balances[_safe], isNull);
   });
 
   test('one durable pilot, no user rewards, watcher matches exact claim and zero-address transfer even after disabling', () async {
