@@ -4,7 +4,7 @@ part of 'stardust_v2.dart';
 /// No HTTP handler, user ID, mutable destination or operator-supplied quantity.
 /// Even a later approval month reuses the same globally consumed bridge ID.
 class StardustPilot {
-  StardustPilot._(this.sale, this.runtime, this.approval, this.month, this.retryAfter, this.rpc, this.safeOwners, this.outstanding);
+  StardustPilot._(this.sale, this.runtime, this.approval, this.month, this.retryAfter, this.rpc, this.safeOwners, this.outstanding, this._pause);
 
   static const address = '0x692b0ff75a7583e01c758421850aa4f7e9583d5b';
   static const codeHash = '0x0f64201c247c3baecd7329ecf6c052ade3e738fe61bfd7d0eba63515c3dc2229';
@@ -28,6 +28,7 @@ class StardustPilot {
   final RpcChain rpc;
   final bool Function(Object?) safeOwners;
   final BigInt Function() outstanding;
+  final Future<void> Function(Duration) _pause;
 
   static bool _validMonth(int month) => month >= 202612 && month <= 999912 && month % 100 >= 1 && month % 100 <= 12;
   static bool _validHash(String value) => _hash.hasMatch(value) && BigInt.parse(value) != BigInt.zero;
@@ -37,6 +38,7 @@ class StardustPilot {
     required RpcChain rpc,
     required bool Function(Object?) safeOwners,
     required BigInt Function() outstanding,
+    Future<void> Function(Duration)? pause,
   }) {
     String setting(String name) => (env[name] ?? '').trim().toLowerCase();
     final sale = setting('GHOST_STARDUST_PILOT_SALE');
@@ -56,7 +58,7 @@ class StardustPilot {
         rpc.urls.any((url) => Uri.parse(url).scheme != 'https' || Uri.parse(url).userInfo.isNotEmpty)) {
       throw StateError('Incomplete or invalid Stardust pilot configuration');
     }
-    return StardustPilot._(sale, runtime, approval, month, int.tryParse(retry), rpc, safeOwners, outstanding);
+    return StardustPilot._(sale, runtime, approval, month, int.tryParse(retry), rpc, safeOwners, outstanding, pause ?? Future<void>.delayed);
   }
 
   static int _period(int seconds) {
@@ -66,36 +68,85 @@ class StardustPilot {
 
   static String _number(int n) => '0x${n.toRadixString(16)}';
   static String _word(BigInt value) => Eip712.hex0x(Eip712.uintWord(value));
-  static void _check(bool ok, String step) {
-    if (!ok) throw _PilotWait(step);
+  // The ledger serializes pilot checks. Read one value at a time from all
+  // nodes in parallel. Never replace a reply from a node that already answered.
+  final Stopwatch _watch = Stopwatch();
+  int _lastRead = -400, _limit = 48000;
+  String _stage = 'preflight';
+
+  void _check(bool ok, String reason) {
+    if (!ok) throw _PilotWait('$_stage ($reason)');
   }
 
-  Future<List<Object?>> _all(String method, List<Object?> args) async {
-    final replies = await rpc.ask(method, args);
-    _check(replies != null && replies.length == rpc.urls.length, method);
-    return replies!;
+  Future<List<Object?>> _all(String method, List<Object?> args, String phase) async {
+    _stage = '$phase $method';
+    _check(const {'eth_chainId', 'eth_getBlockByNumber', 'eth_getTransactionReceipt', 'eth_getCode', 'eth_call'}.contains(method), 'read only');
+    final answers = List<Object?>.filled(rpc.urls.length, null);
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final missing = [
+        for (var i = 0; i < answers.length; i++)
+          if (answers[i] == null) i,
+      ];
+      final pauseMs = attempt == 0 ? max(0, _lastRead + 400 - _watch.elapsedMilliseconds) : 1000 * attempt;
+      _check(_watch.elapsedMilliseconds + pauseMs < _limit, 'read budget exhausted');
+      if (pauseMs > 0) await _pause(Duration(milliseconds: pauseMs));
+      _lastRead = _watch.elapsedMilliseconds;
+      final remaining = _limit - _lastRead;
+      _check(remaining > 0, 'read budget exhausted');
+      try {
+        await Future.wait(
+          missing.map((i) async {
+            final reply = await rpc.askOne(rpc.urls[i], method, args);
+            if (reply != null) answers[i] = reply;
+          }),
+        ).timeout(Duration(milliseconds: min(remaining, 6000)));
+      } on TimeoutException {
+        throw _PilotWait('$_stage (read timeout)');
+      }
+      _check(_watch.elapsedMilliseconds < _limit, 'read budget exhausted');
+      if (!answers.contains(null)) return answers;
+      // If more than two nodes are configured, never poll through a conflict
+      // between two successful reads while another provider is unavailable.
+      _check(answers.where((v) => v != null).map(jsonEncode).toSet().length <= 1, 'provider disagreement');
+      final providers = [
+        for (var i = 0; i < answers.length; i++)
+          if (answers[i] == null) i + 1,
+      ];
+      _check(attempt < 2, 'no answer from provider $providers after 3 reads');
+    }
+    throw _PilotWait('$_stage (incomplete)');
   }
 
-  Future<String> _hex(String method, List<Object?> args) async {
-    final values = await _all(method, args);
+  Future<String> _hex(String method, List<Object?> args, String phase) async {
+    final values = await _all(method, args, phase);
     final first = values.first;
-    _check(first is String && values.every((s) => s == first), method);
+    _check(first is String && values.every((s) => s == first), 'provider disagreement or malformed value');
     return first as String;
   }
 
-  Future<String> _call(String to, String selector, String block, [String argument = '']) => _hex('eth_call', [
-    {'to': to, 'data': Eip712.hex0x(Abi.selector(selector)) + argument},
-    block,
-  ]);
+  Future<String> _call(String to, String selector, String block, [String argument = '', String? stage]) {
+    final contract = to == safe
+        ? 'Safe'
+        : to == sale
+        ? 'sale'
+        : to == bridge
+        ? 'bridge'
+        : 'token';
+    final phase = stage ?? (block == 'latest' ? 'latest' : 'finalized');
+    return _hex('eth_call', [
+      {'to': to, 'data': Eip712.hex0x(Abi.selector(selector)) + argument},
+      block,
+    ], '$phase $contract.$selector at $block');
+  }
 
-  Future<BigInt> _wordAt(String to, String selector, String block, [String argument = '']) async {
-    final hex = await _call(to, selector, block, argument);
+  Future<BigInt> _wordAt(String to, String selector, String block, [String argument = '', String? stage]) async {
+    final hex = await _call(to, selector, block, argument, stage);
     _check(_hash.hasMatch(hex), selector);
     return BigInt.parse(hex);
   }
 
-  Future<({String hash, int time})> _block(int height) async {
-    final headers = await _all('eth_getBlockByNumber', [_number(height), false]);
+  Future<({String hash, int time})> _block(int height, String phase) async {
+    final headers = await _all('eth_getBlockByNumber', [_number(height), false], '$phase #$height');
     final hash = (headers.first as Map)['hash'] as String;
     final time = int.parse((headers.first as Map)['timestamp'] as String);
     _check(
@@ -106,12 +157,13 @@ class StardustPilot {
   }
 
   Future<int> _approvalBlock(int height) async {
-    final receipts = await _all('eth_getTransactionReceipt', [approval]);
+    final receipts = await _all('eth_getTransactionReceipt', [approval], 'Safe approval');
     final first = receipts.first as Map;
     final block = int.parse(first['blockNumber'] as String);
     _check(block > 0 && block <= height, 'approval not final');
-    final header = await _block(block);
+    final header = await _block(block, 'approval');
     _check(_period(header.time) == month, 'approval month');
+    _stage = 'Safe approval eth_getTransactionReceipt';
     final topics = [_event, _word(BigInt.from(month)), id, _word(BigInt.parse(safe))];
     for (final r in receipts.cast<Map>()) {
       _check(
@@ -136,7 +188,7 @@ class StardustPilot {
 
   // The Safe must have cancelled the increase before approving the pilot.
   // Check the approval block, the reconciled snapshot and the latest state.
-  Future<void> _bridgeLimits(String block) async {
+  Future<void> _bridgeLimits(String block, String stage) async {
     final terms = {
       'dailyMintCap()': rewardUnits,
       'maxPerClaim()': units,
@@ -145,25 +197,44 @@ class StardustPilot {
       'pendingLimitsAt()': BigInt.zero,
     };
     for (final entry in terms.entries) {
-      _check(await _wordAt(bridge, entry.key, block) == entry.value, entry.key);
+      _check(await _wordAt(bridge, entry.key, block, '', stage) == entry.value, entry.key);
     }
   }
 
   /// Read only the same finalized block on both nodes. The watcher must have
   /// covered that block. Never spend predicted refill or anticipated burns.
   Future<_PilotAttempt> _proof(StardustV2Config config, int scanned, int now, _PilotAttempt? prior) async {
-    _check(await _hex('eth_chainId', []) == '0x8f', 'chain');
-    final heads = await _all('eth_getBlockByNumber', ['finalized', false]);
+    _watch
+      ..reset()
+      ..start();
+    _lastRead = -400;
+    _limit = 48000;
+    try {
+      return await _snapshot(config, scanned, now, prior);
+    } on _PilotWait {
+      rethrow;
+    } catch (_) {
+      throw _PilotWait('$_stage (unavailable or malformed)');
+    } finally {
+      _watch.stop();
+    }
+  }
+
+  Future<_PilotAttempt> _snapshot(StardustV2Config config, int scanned, int now, _PilotAttempt? prior) async {
+    _check(await _hex('eth_chainId', [], 'network') == '0x8f', 'chain');
+    final heads = await _all('eth_getBlockByNumber', ['finalized', false], 'finalized head');
     final height = min(scanned, heads.cast<Map>().map((h) => int.parse(h['number'] as String)).reduce(min));
     _check(height >= config.fromBlock, 'watcher');
     final block = _number(height);
-    final head = await _block(height);
+    final head = await _block(height, 'snapshot');
+    // Leave time for the existing 60 second freshness check before signing.
+    _limit = min(_limit, (head.time + 57 - now) * 1000);
     _check((head.time - now).abs() <= 60 && _period(head.time) == month && _period(now) == month, 'chain time');
     _check(prior == null || head.time > prior.deadline, 'existing voucher');
     final approvedAt = await _approvalBlock(height);
-    await _bridgeLimits(_number(approvedAt));
-    await _bridgeLimits(block);
-    final code = await _hex('eth_getCode', [sale, block]);
+    await _bridgeLimits(_number(approvedAt), 'approval limits');
+    await _bridgeLimits(block, 'finalized limits');
+    final code = await _hex('eth_getCode', [sale, block], 'sale runtime');
     _check(code.length > 2 && Eip712.hex0x(keccak256(Eip712.unhex(code))) == runtime, 'runtime');
     _check(safeOwners(await _call(safe, 'getOwners()', block)), 'Safe owners');
 
@@ -194,23 +265,16 @@ class StardustPilot {
       (sale, 'PILOT_AMOUNT()', units),
       (sale, 'pilotRemaining()', units),
     ];
-    // Bound the number of concurrent RPCs. No sale read is needed while
-    // disabled, after an attempt or during normal user reward traffic.
-    for (var start = 0; start < checks.length; start += 4) {
-      await Future.wait(
-        checks.skip(start).take(4).map((term) async {
-          final (to, name, want) = term;
-          _check(await _wordAt(to, name, block) == want, name);
-        }),
-      );
+    for (final (to, name, want) in checks) {
+      _check(await _wordAt(to, name, block) == want, name);
     }
     _check(await _wordAt(token, 'balanceOf(address)', block, _word(BigInt.parse(sale)).substring(2)) == BigInt.zero, 'existing stock');
     final supply = await _wordAt(token, 'totalSupply()', block);
-    _check((await _block(height)).hash == head.hash, 'canonical block');
+    _check((await _block(height, 'canonical snapshot')).hash == head.hash, 'canonical block');
     for (final at in [block, 'latest']) {
       _check(await _wordAt(bridge, 'statusOf(bytes32)', at, id.substring(2)) == BigInt.zero, 'used ID');
     }
-    await _bridgeLimits('latest');
+    await _bridgeLimits('latest', 'latest limits');
     _check(await _wordAt(bridge, 'mintable()', 'latest') == rewardUnits, 'remaining bridge capacity');
     final expires = min(head.time + 600, DateTime.utc(month ~/ 100, month % 100 + 1).millisecondsSinceEpoch ~/ 1000 - 1);
     return _PilotAttempt(sale, runtime, approval, month, approvedAt, height, head.hash, head.time, supply, expires);

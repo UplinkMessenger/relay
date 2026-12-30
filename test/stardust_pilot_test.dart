@@ -43,6 +43,11 @@ class _World {
   String approval = _approval;
   int get seconds => now.millisecondsSinceEpoch ~/ 1000;
   int rpcCalls = 0;
+  final pauses = <Duration>[];
+  final calls = <(String, String), int>{};
+  String? unavailable;
+  int misses = 0;
+  int headerLag = 0;
   final overrides = <(String, String), BigInt>{};
   void Function()? duringProof;
   String? bad;
@@ -62,6 +67,12 @@ class _World {
     final args = request['params'] as List;
     final corrupt = url == _rpc.last;
     final changed = corrupt ? bad : null;
+    final method = request['method'] as String;
+    calls[(url, method)] = (calls[(url, method)] ?? 0) + 1;
+    if (corrupt && unavailable == method && misses > 0) {
+      misses--;
+      return null;
+    }
     switch (request['method']) {
       case 'eth_chainId':
         return changed == 'network' ? '0x1' : '0x8f';
@@ -69,7 +80,7 @@ class _World {
         return changed == 'runtime' ? '0x00' : _runtime;
       case 'eth_getBlockByNumber':
         final block = args.first == 'finalized' ? chain.block - 3 : int.parse(args.first as String);
-        return {'number': _hex(block), 'timestamp': _hex(seconds), 'hash': changed == 'hash' ? _approval : _hash};
+        return {'number': _hex(block), 'timestamp': _hex(seconds - headerLag), 'hash': changed == 'hash' ? _approval : _hash};
       case 'eth_getTransactionReceipt':
         final log = {
           'transactionHash': approval,
@@ -146,6 +157,7 @@ class _World {
     rpc: RpcChain(_rpc, post: post),
     safeOwners: (raw) => raw == '0x1234',
     outstanding: () => owed,
+    pause: (duration) async => pauses.add(duration),
   );
 
   StardustV2 open({bool enabled = true, int? retry}) {
@@ -187,6 +199,53 @@ void main() {
     expect(approvedStardustDailyLimit([_word(_capacity), _word(_capacity + _stock)], 2), isFalse);
     await world.open(enabled: false).tick();
     expect(world.rpcCalls, 0);
+    expect(world.chain.sent, isEmpty);
+  });
+
+  test('paced reads retry only a missing provider twice and never repeat a successful step', () async {
+    world.unavailable = 'eth_getBlockByNumber';
+    world.misses = 2;
+    await world.open().tick();
+    expect(world.chain.sent, hasLength(1));
+    expect(world.calls[(_rpc.first, 'eth_getBlockByNumber')], 4);
+    expect(world.calls[(_rpc.last, 'eth_getBlockByNumber')], 6);
+    for (final url in _rpc) {
+      expect(world.calls[(url, 'eth_getTransactionReceipt')], 1);
+      expect(world.calls[(url, 'eth_getCode')], 1);
+    }
+    final backoffs = world.pauses.where((pause) => pause >= const Duration(seconds: 1));
+    expect(backoffs.map((pause) => pause.inMilliseconds), [1000, 2000]);
+    expect(world.pauses.length, greaterThan(45));
+    expect(world.pauses.fold(Duration.zero, (sum, pause) => sum + pause), lessThan(const Duration(seconds: 30)));
+  });
+
+  test('an unavailable provider stops this preflight after three reads, without starting the journal', () async {
+    world.unavailable = 'eth_call';
+    world.misses = 100;
+    await world.open().tick();
+    expect(world.calls[(_rpc.first, 'eth_call')], 1);
+    expect(world.calls[(_rpc.last, 'eth_call')], 3);
+    expect(world.chain.sent, isEmpty);
+    expect(world.history, isEmpty);
+  });
+
+  test('disagreement immediately ends reads even after recovering from a missing response', () async {
+    world.unavailable = 'eth_chainId';
+    world.misses = 1;
+    world.bad = 'network';
+    await world.open().tick();
+    expect(world.calls[(_rpc.first, 'eth_chainId')], 1);
+    expect(world.calls[(_rpc.last, 'eth_chainId')], 2);
+    expect(world.rpcCalls, 3);
+    expect(world.chain.sent, isEmpty);
+    expect(world.history, isEmpty);
+  });
+
+  test('preflight with a nearly stale watcher block stops before approving any payment', () async {
+    world.headerLag = 58;
+    await world.open().tick();
+    expect(world.calls[(_rpc.first, 'eth_getTransactionReceipt')], isNull);
+    expect(world.history, isEmpty);
     expect(world.chain.sent, isEmpty);
   });
 
