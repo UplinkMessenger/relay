@@ -9,6 +9,8 @@ import 'keccak.dart';
 import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 
+part 'stardust_launch.dart';
+
 /// Stardust v2: the chain is the only ledger. The design is the app's docs/payments/stardust-token.md, "v2"; the contracts are
 /// the contracts repository's src/StardustV2.sol and StardustBridgeV2.sol.
 ///
@@ -42,6 +44,7 @@ class StardustV2 {
     required this.payer,
     required this.walletOf,
     required this.kinds,
+    this.launch,
     this.dataDir,
     this.alarm,
     this.guardians = const [],
@@ -57,6 +60,7 @@ class StardustV2 {
   }
 
   final StardustV2Config config;
+  final StardustLaunch? launch;
   final StardustV2Chain chain;
   final StardustSend payer;
   final Directory? dataDir;
@@ -165,6 +169,11 @@ class StardustV2 {
         }
         scanned = -1;
       }
+      if (mints.length != (j['mints'] as List? ?? const []).length) throw const FormatException('duplicate mint');
+      if (config.chainId == 143 && (j['v'] != 2 || j['scanOf'] != _scanOf || j['mints'] is! List)) {
+        throw StateError('mainnet requires its own ledger');
+      }
+      _validateLaunch(mints.values);
       _mints.addAll(mints);
       _spends.addAll(spends);
       _moved.addAll(moved);
@@ -193,7 +202,7 @@ class StardustV2 {
         'scanOf': _scanOf,
         'alarmed': _alarmed.toList(),
         'stopped': ?_stopped,
-      }));
+      }), flush: true);
     tmp.renameSync(file.path);
   }
 
@@ -208,7 +217,7 @@ class StardustV2 {
     var coming = 0;
     final held = <Map<String, Object?>>[];
     for (final m in _mints.values) {
-      if (m.who != id || m.state == 'claimed') continue;
+      if (m.who != id || m.state == 'claimed' || m.bonus != null) continue;
       if (m.notBefore > now) {
         held.add({'n': m.n, 'until': m.notBefore});
       } else {
@@ -328,8 +337,9 @@ class StardustV2 {
 
   /// [old] moved to new keys as [next] (moves.dart): what was [old]'s here is [next]'s.
   void moved(String old, String next) {
+    freezeLaunch(old);
     for (final m in _mints.values) {
-      if (m.who == old) m.who = next;
+      if (m.who == old && m.bonus == null) m.who = next;
     }
     for (final s in _spends.values) {
       if (s.who == old) s.who = next;
@@ -348,7 +358,11 @@ class StardustV2 {
     var changed = false;
     for (final m in _mints.values) {
       if (m.who == id && m.state == 'waiting' && m.to != wallet) {
-        m.to = wallet;
+        if (m.bonus != null) {
+          m.state = 'review';
+        } else {
+          m.to = wallet;
+        }
         changed = true;
       }
     }
@@ -485,7 +499,14 @@ class StardustV2 {
     if (_stopped != null) return (error: 'paused', answer: null);
     if (s.deadline * 1000 <= _now().millisecondsSinceEpoch) return (error: 'expired', answer: null);
     if (Secp256k1.signerOfDigest(s.digest(config.chainId, config.token), sig) != s.from) return (error: 'bad_wallet', answer: null);
+    if (config.chainId == 143 && await chain.read(config.token, Abi.selector('paused()'), most: true) != BigInt.zero) {
+      return (error: 'paused', answer: null);
+    }
     await refresh(s.from);
+    // Another request, unlink or alarm may have arrived while reading the chain.
+    if (s.state != 'asked') return (error: null, answer: _answer(s));
+    if (_stopped != null) return (error: 'paused', answer: null);
+    if (walletOf(id)?.toLowerCase() != s.from) return (error: 'bad_wallet', answer: null);
     if (_nonces[s.from] == null) return (error: 'try_again', answer: null);
     if (s.nonce != _nextNonce(s.from)) {
       s.state = 'failed';
@@ -543,9 +564,9 @@ class StardustV2 {
   Future<void> _tick() async {
     _resumeIfAsked();
     if (_stopped != null) return;
-    await _sendMints();
     await _receipts();
     await _watch();
+    if (_stopped == null) await _sendMints();
   }
 
   /// A file named `stardust-v2-resume` in the data folder, put there once an alarm is looked into: v2 goes on.
@@ -580,15 +601,50 @@ class StardustV2 {
   Future<void> _sendMints() async {
     final now = _now();
     final ms = now.millisecondsSinceEpoch;
-    for (final m in _mints.values.where((m) => m.state != 'claimed' && m.notBefore <= ms).toList()) {
+    // Mainnet pays real gas even on reverts. Respect the bridge's rolling
+    // budget and reserve signed/sent amounts that may still be in flight.
+    final due = _mints.values.where((m) => m.state != 'claimed' && m.state != 'review' && m.notBefore <= ms).toList();
+    if (due.isEmpty) return;
+    BigInt? budget;
+    int? checkAt;
+    if (config.chainId == 143) {
+      final head = await chain.head();
+      if (head == null || head < config.deep || _scanned < head - config.deep - config.window) return;
+      final at = await chain.blockTime(head - config.deep);
+      if (at == null) return;
+      due.removeWhere((m) => m.notBefore > at * 1000);
+      if (due.isEmpty) return;
+      checkAt = head;
+      for (final contract in [config.token, config.bridge]) {
+        if (await chain.read(contract, Abi.selector('paused()'), most: true) != BigInt.zero) return;
+      }
+      budget = await chain.read(config.bridge, Abi.selector('mintable()'));
+      if (budget == null) return;
+    }
+    var submitted = 0;
+    for (final m in due) {
+      if (config.chainId == 143 && submitted >= 8) return;
+      if (m.bonus != null && !_launchReady(m)) continue;
+      if (budget != null) {
+        final amount = BigInt.from(m.n) * unit;
+        if (amount > budget) continue;
+        budget -= amount;
+      }
       if (_stopped != null) return;
       if (m.state == 'sent' && ms - m.sentAt < config.resendAfter.inMilliseconds) continue;
       if (m.retryAt > ms) continue;
-      // A voucher whose deadline is near or past is signed again under a new id; the old one can't be claimed after it.
+      if (checkAt != null) {
+        // A sent transaction can be mined while its log is still too shallow.
+        // Disagreement, cancellation or an already-used id must cost no gas.
+        final status = await chain.statusOf(config.bridge, Eip712.unhex(m.id ?? m.key), checkAt);
+        if (status != StardustBridge.openStatus || _stopped != null) continue;
+        if (m.bonus != null && !_launchReady(m)) continue;
+      }
+      // The bridge consumes the id. Re-signing near expiry must never give
+      // one payout two independently redeemable ids, even across a restart.
       // One signed under another domain than v2's bridge (v1's "1", before 2026-12-09's fix) can never be claimed.
       if (m.sig == null || m.deadline * 1000 < ms + config.resendAfter.inMilliseconds * 2 || !_signedForV2(m)) {
-        if (m.sig != null) m.ids.add(m.id!);
-        final v = Voucher(to: m.to, amount: BigInt.from(m.n) * unit, id: Eip712.unhex(_newKey()), deadline: now.add(config.voucherLife).millisecondsSinceEpoch ~/ 1000);
+        final v = Voucher(to: m.to, amount: BigInt.from(m.n) * unit, id: Eip712.unhex(m.id ?? m.key), deadline: now.add(config.voucherLife).millisecondsSinceEpoch ~/ 1000);
         m
           ..id = Eip712.hex0x(v.id)
           ..deadline = v.deadline
@@ -596,6 +652,7 @@ class StardustV2 {
           ..state = 'signed';
         _save();
       }
+      submitted++;
       final tx = await payer.send(config.bridge, m.call(), config.claimGas);
       if (tx == null) {
         m.retryAt = ms + const Duration(minutes: 1).inMilliseconds;
@@ -797,6 +854,11 @@ class StardustV2 {
       {'ok': false, 'error': code, 'message': words[code] ?? code},
     );
     switch (what) {
+      case 'launch':
+        if (launch == null || config.chainId != 143) return no('off');
+        if (j.length != 1 || j['claim'] is! bool) return no('bad_request');
+        if (dataDir == null || !_loaded || _broken || _stopped != null) return no('paused');
+        return (HttpStatus.ok, _launchStatus(asker, claim: j['claim'] as bool));
       case 'spend':
         final done = await ask(asker, j);
         return done.error != null ? no(done.error!) : (HttpStatus.ok, {'ok': true, ...done.answer!});
@@ -831,7 +893,7 @@ class StardustV2 {
 
   /// For the admin page and the tests: everything waiting.
   Map<String, Object?> get state => {
-    'mints': {for (final s in const ['waiting', 'signed', 'sent', 'claimed']) s: _mints.values.where((m) => m.state == s).length},
+    'mints': {for (final s in const ['waiting', 'review', 'signed', 'sent', 'claimed']) s: _mints.values.where((m) => m.state == s).length},
     'spends': {for (final s in const ['asked', 'sending', 'sent', 'mined', 'done', 'failed']) s: _spends.values.where((x) => x.state == s).length},
     'moved': _moved.length,
     'planned': _planned.length,
@@ -1303,7 +1365,8 @@ class _Read {
 /// Stardust minted to a wallet: [key] its name here, [id] the voucher's id while one is signed ([ids] those signed
 /// before it, past their deadline), [state] waiting (its time not come, or not signed yet), signed, sent or claimed.
 class _Mint {
-  _Mint({required this.key, required this.who, required this.to, required this.n, required this.why, required this.by, required this.at, this.notBefore = 0, this.ref, this.move});
+  _Mint({required this.key, required this.who, required this.to, required this.n, required this.why, required this.by, required this.at, this.notBefore = 0, this.ref, this.move, this.bonus});
+  final _Bonus? bonus;
   final String key, why, by;
   final String? ref, move;
   String who, to, state = 'waiting';
@@ -1319,11 +1382,13 @@ class _Mint {
   );
 
   Map<String, Object?> toJson() => {
+    'bonus': ?bonus?.json(),
     'key': key, 'who': who, 'to': to, 'n': n, 'why': why, 'by': by, 'at': at, 'notBefore': notBefore, 'ref': ?ref, 'move': ?move,
     'state': state, 'id': ?id, 'sig': ?sig, 'tx': ?tx, 'deadline': deadline, 'sentAt': sentAt, 'retryAt': retryAt, 'ids': ids,
   };
 
   factory _Mint.fromJson(Map j) => _Mint(
+    bonus: j['bonus'] == null ? null : _Bonus.read(j['bonus'] as Map),
     key: j['key'] as String,
     who: j['who'] as String,
     to: j['to'] as String,

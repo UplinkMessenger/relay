@@ -203,6 +203,7 @@ class StardustBridge {
   /// Reads what was kept, and looks at the chain every [every].
   void start({Duration every = const Duration(seconds: 30)}) {
     load();
+    if (config.chainId == 143) return;
     _timer = Timer.periodic(every, (_) => unawaited(tick()));
   }
 
@@ -307,6 +308,7 @@ class StardustBridge {
 
   /// The wallet linked to [id], or null.
   String? walletOf(String id) => _wallets[id]?.address;
+  void Function(String id)? beforeWalletChange;
 
   /// Every account's linked wallet, by id.
   Map<String, String> get linkedWallets => {for (final e in _wallets.entries) e.key: e.value.address};
@@ -346,6 +348,7 @@ class StardustBridge {
     if (_wallets.entries.any((e) => e.key != id && e.value.address == a)) return 'bad_wallet';
     final had = _wallets[id];
     if (had?.address == a) return null;
+    if (had != null) beforeWalletChange?.call(id);
     _wallets[id] = _Wallet(address: a, at: _now().millisecondsSinceEpoch);
     if (_waitFree.length < config.walletWaitFree) _waitFree.add(id);
     _save();
@@ -705,7 +708,7 @@ class StardustBridge {
       if (read == null) return unread(HttpStatus.notFound, 'off');
       return answer(read.$1, read.$2);
     }
-    final v2Asked = segments.length == 2 && const {'spend', 'sign', 'spent'}.contains(segments[1]);
+    final v2Asked = segments.length == 2 && const {'spend', 'sign', 'spent', 'launch'}.contains(segments[1]);
     if (v2Asked && v2Route == null) return unread(HttpStatus.notFound, 'off');
     final holdAsked = segments.length == 2 && (segments[1] == 'dm' || segments[1] == 'dm-price');
     if (holdAsked && holdRoute == null) return unread(HttpStatus.notFound, 'off');

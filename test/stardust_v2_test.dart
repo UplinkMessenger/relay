@@ -20,7 +20,9 @@ class FakeChain implements StardustV2Chain, StardustSend {
   @override
   final String address;
 
-  int block = 1000;
+  int block = 1000, network = 10143;
+  int? finalizedSeconds;
+  BigInt? remaining;
   final List<ChainLog> _logs = [];
   final Map<String, BigInt> balances = {}, nonces = {};
   final Set<String> used = {};
@@ -84,7 +86,7 @@ class FakeChain implements StardustV2Chain, StardustSend {
     if (to == bridge && sel == Eip712.hex0x(Abi.selector(Abi.claim))) {
       final v = Voucher(to: _addr(d, 0), amount: _num(d, 1), id: Eip712.unhex(_word(d, 2)), deadline: _num(d, 3).toInt());
       final sig = _bytesAt(d, 4);
-      if (used.contains(_word(d, 2)) || Secp256k1.signerOfDigest(StardustV2.voucherDigest(v, 10143, bridge), sig) != signer) return false;
+      if (used.contains(_word(d, 2)) || Secp256k1.signerOfDigest(StardustV2.voucherDigest(v, network, bridge), sig) != signer) return false;
       used.add(_word(d, 2));
       balances[v.to] = (balances[v.to] ?? BigInt.zero) + v.amount;
       log(bridge, [StardustV2.claimedTopic, _word(d, 2), topicOf(v.to)], data([v.amount]), tx);
@@ -124,15 +126,18 @@ class FakeChain implements StardustV2Chain, StardustSend {
       _logs.where((l) => l.block >= from && l.block <= to && addresses.contains(l.address) && topics.contains(l.topics.first)).toList();
 
   @override
-  Future<int?> blockTime(int block) async => null;
+  Future<int?> blockTime(int block) async => finalizedSeconds;
 
   @override
-  Future<int?> statusOf(String bridge, List<int> id, int block) async => null;
+  Future<int?> statusOf(String bridge, List<int> id, int block) async =>
+      used.contains(Eip712.hex0x(id)) ? StardustBridge.claimedStatus : voucherStatus;
+  int? voucherStatus = StardustBridge.openStatus;
 
   @override
   Future<BigInt?> read(String to, List<int> data, {bool most = false, int? block}) async {
     final sel = Eip712.hex0x(data.sublist(0, 4));
     final who = data.length < 36 ? '' : '0x${Eip712.hex0x(data.sublist(4 + 12, 36)).substring(2)}';
+    if (sel == Eip712.hex0x(Abi.selector('mintable()'))) return remaining;
     if (sel == Eip712.hex0x(Abi.selector('balanceOf(address)'))) return balances[who] ?? BigInt.zero;
     if (sel == Eip712.hex0x(Abi.selector('nonces(address)'))) return nonces[who] ?? BigInt.zero;
     if (sel == Eip712.hex0x(Abi.selector('totalSupply()'))) return balances.values.fold<BigInt>(BigInt.zero, (a, b) => a + b);
@@ -189,8 +194,9 @@ void main() {
   late Paused paused;
   late DateTime now;
 
-  StardustV2 make() => StardustV2(
-    config: StardustV2Config(chainId: 10143, rpc: const ['http://127.0.0.1:1'], token: token, bridge: bridge, signerKey: signerKey, payerKey: payerKey, fromBlock: 1000),
+  StardustV2 make({StardustLaunch? launch}) => StardustV2(
+    launch: launch,
+    config: StardustV2Config(chainId: chain.network, rpc: const ['http://127.0.0.1:1'], token: token, bridge: bridge, signerKey: signerKey, payerKey: payerKey, fromBlock: 1000),
     chain: chain,
     payer: chain,
     walletOf: (id) => wallets[id],
@@ -367,6 +373,134 @@ void main() {
       expect(chain.receipts.values, [1]);
       expect(alarms, isEmpty);
     });
+  });
+
+  group('launch grants', () {
+    late Map<String,String> accounts, phones;
+    late StardustLaunch launch;
+    Future<String> status(StardustV2 v,String id,{bool claim=true}) async =>
+       (await v.route(id,'launch',{'claim':claim})).$2['state'] as String;
+    setUp(() {
+      accounts={'a':'one','b':'two'};
+      phones={'a':'first','b':'second'};
+      launch=StardustLaunch(accountOf:(id)=>accounts[id],phoneKeyOf:(id)=>phones[id]);
+      chain.network=143;
+      chain.block=1004;
+      chain.remaining=BigInt.from(5000)*StardustV2.unit;
+    });
+    test('signed identity only, read does not reserve and no user-specified wallet or amount', () async {
+      final v=make(launch:launch);
+      expect((await v.route('a','launch',{'claim':true,'amount':1})).$1,400);
+      expect(await status(v,'a',claim:false),'eligible');
+      expect(await status(v,'c'),'account');
+      accounts['c']='three';
+      expect(await status(v,'c'),'phone');
+      phones['c']='third';
+      expect(await status(v,'c'),'wallet');
+      expect(File('${dir.path}/stardust_v2.json').existsSync(),false);
+      expect((await make().route('a','launch',{'claim':true})).$1,503);
+    });
+    test('one bonus across devices, reused account, phone and linked wallet, including restart', () async {
+      final v=make(launch:launch);
+      expect(await Future.wait([status(v,'a'),status(v,'a')]),['locked','locked']);
+      final again=make(launch:launch);
+      expect(again.broken,isFalse);
+      expect((await again.route('a','launch',{'claim':false})).$2['remaining'],999);
+      accounts['b']='one';
+      expect(await status(again,'b'),'used');
+      accounts['b']='two'; phones['b']='first';
+      expect(await status(again,'b'),'used');
+      phones['b']='second'; wallets['b']=alice.toUpperCase();
+      expect(await status(again,'b'),'used');
+    });
+    test('no mainnet gas spent while paused, with unknown status, or on a cancelled slot', () async {
+      final v=make(launch:launch);
+      expect(await status(v,'a'),'locked');
+      now=now.add(const Duration(days:91));
+      chain.finalizedSeconds=now.millisecondsSinceEpoch~/1000;
+      chain.pausedV1=true;
+      await v.tick();
+      expect(chain.sent,isEmpty);
+      chain.pausedV1=false;
+      for(final status in [null,StardustBridge.cancelledStatus,StardustBridge.claimedStatus]){
+        chain.voucherStatus=status;
+        await v.tick();
+        expect(chain.sent,isEmpty);
+      }
+      chain.voucherStatus=StardustBridge.openStatus;
+      await v.tick();
+      expect(chain.sent,hasLength(1));
+    });
+    test('90 days by both clocks, funded budget, one finalized mint, never a second payout', () async {
+      var v=make(launch:launch);
+      expect(await status(v,'a'),'locked');
+      now=now.add(const Duration(days:90)-const Duration(seconds:1));
+      chain.finalizedSeconds=now.millisecondsSinceEpoch~/1000;
+      await v.tick();
+      expect(chain.sent,isEmpty);
+      now=now.add(const Duration(seconds:1));
+      await v.tick();
+      expect(chain.sent,isEmpty);
+      chain.finalizedSeconds=now.millisecondsSinceEpoch~/1000;
+      final budget=chain.remaining;
+      chain.remaining=BigInt.zero;
+      await v.tick();
+      expect(chain.sent,isEmpty);
+      chain.remaining=budget;
+      await settle(v);
+      expect(await status(v,'a'),'paid');
+      v=make(launch:launch);
+      await settle(v);
+      expect(await status(v,'a'),'paid');
+      expect(chain.balances[alice],BigInt.from(5000)*StardustV2.unit);
+      expect(chain.used,hasLength(1));
+    });
+    for(final change in ['account','phone','wallet','restored']) {
+      test('freeze until recovery review after changing $change', () async {
+        final v=make(launch:launch);
+        await status(v,'a');
+        if (change=='account') accounts.remove('a');
+        if (change=='phone') phones['a']='other';
+        if (change=='wallet') {
+          wallets['a']=bob;
+          v.linked('a',bob,plan:(_)=>MovePlan(0,[]),clear:(_,_)=>false);
+        }
+        if (change=='restored') v.freezeLaunch('a');
+        now=now.add(const Duration(days:95));
+        chain.finalizedSeconds=now.millisecondsSinceEpoch~/1000;
+        await settle(v);
+        expect(await status(v,'a'),'review');
+        accounts['a']='one'; phones['a']='first'; wallets['a']=alice;
+        expect(await status(make(launch:launch),'a'),'review');
+        expect(chain.sent,isEmpty);
+      });
+    }
+    test('last place is serialized, reserved even after a freeze and a restart', () async {
+      final v=make(launch:launch);
+      for(var i=1;i<=1001;i++) {
+        accounts['u$i']='account$i'; phones['u$i']='phone$i';
+        wallets['u$i']='0x${i.toRadixString(16).padLeft(40,'0')}';
+      }
+      for(var i=1;i<=999;i++) {
+        expect(await status(v,'u$i'),'locked');
+      }
+      expect(await Future.wait([status(v,'u1000'),status(v,'u1001')]),['locked','full']);
+      v.freezeLaunch('u1');
+      expect(await status(make(launch:launch),'u1001'),'full');
+    },timeout:const Timeout(Duration(minutes:2)));
+  });
+
+  test('a retry near expiry keeps the same single-use bridge id',() async {
+    final v=make();
+    chain.refuseSends=true;
+    v.credit('a',5,'x','gift');
+    await v.tick();
+    Map saved()=> (jsonDecode(File('${dir.path}/stardust_v2.json').readAsStringSync())['mints'] as List).single as Map;
+    final first=saved();
+    now=now.add(const Duration(days:30)-const Duration(minutes:1));
+    await v.tick();
+    expect(saved()['id'],first['id']);
+    expect(saved()['sig'],isNot(first['sig']));
   });
 
   group('moving what was kept, as a wallet links', () {

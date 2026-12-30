@@ -42,6 +42,7 @@ import 'package:ghost_relay/stardust_bridge.dart';
 import 'package:ghost_relay/stardust_buckets.dart';
 import 'package:ghost_relay/stardust_hold.dart';
 import 'package:ghost_relay/stardust_v2.dart';
+import 'package:ghost_relay/stardust_mainnet.dart';
 import 'package:ghost_relay/turn.dart';
 import 'package:ghost_relay/vpn_authority.dart';
 import 'package:ghost_relay/settings_file.dart';
@@ -112,7 +113,10 @@ Future<void> _main(List<String> args) async {
   // The handles people linked are kept beside the pairings; the networks' sign-ins come from the environment
   // (GHOST_DISCORD_ID and the rest: handles.dart, docs/app/me.md in the app), and one that is not set is off.
   final data = Directory(option('data', 'relay-data'));
-  final handles = Handles(dataDir: data, config: HandlesConfig.fromEnvironment(env), verbose: verbose, welcome: Handles.welcomeSouls);
+  final mainnetStardust = int.tryParse(env['GHOST_STARDUST_CHAIN']?.trim() ?? '') == 143;
+  final launch = env['GHOST_STARDUST_LAUNCH'] == '1';
+  if (launch && !mainnetStardust) throw StateError('The launch grant is mainnet only');
+  final handles = Handles(dataDir: data, config: HandlesConfig.fromEnvironment(env), verbose: verbose, welcome: mainnetStardust ? 0 : Handles.welcomeSouls);
   // Waking a closed iPhone (pushes.dart): Apple's key from the environment (GHOST_APNS_KEY_FILE and the rest);
   // without it tokens are kept and nothing is sent.
   final pushes = Pushes(dataDir: data, config: ApnsConfig.fromEnvironment(env));
@@ -389,7 +393,12 @@ Future<void> _main(List<String> args) async {
   // Stardust to the chain and back (stardust_bridge.dart), with the buckets on, where GHOST_STARDUST_TOKEN,
   // GHOST_STARDUST_BRIDGE, GHOST_STARDUST_RPC, GHOST_STARDUST_SIGNER_KEY_FILE and GHOST_STARDUST_FROM_BLOCK are all set
   // (and the limits: StardustConfig.from). A voucher claimed that this relay never signed is said on stderr: pause the bridge.
-  final stardustConfig = buckets == null ? null : StardustConfig.from(env);
+  // Mainnet has only v2. Use the old transport for authenticated wallet
+  // links, without starting the retired deposit or withdrawal watcher.
+  final stardustConfig = buckets == null ? null : StardustConfig.from(mainnetStardust ? {
+    ...env,
+    for (final field in ['TOKEN','BRIDGE','FROM_BLOCK']) 'GHOST_STARDUST_$field':env['GHOST_STARDUST_V2_$field'] ?? '',
+  } : env);
   final stardust = stardustConfig == null
       ? null
       : StardustBridge(
@@ -433,6 +442,12 @@ Future<void> _main(List<String> args) async {
   // spender, with the chain's coin for gas). Earnings are minted to wallets, spends and sends are signed by them, and
   // an account's kept Stardust moves to its wallet the moment it links one. Withdrawing and depositing stop.
   final v2Config = StardustV2Config.from(env, stardustConfig);
+  if (mainnetStardust) {
+    if (v2Config == null || stardustConfig == null || locks == null || !launch || v2Config.chainId != 143) {
+      throw StateError('Incomplete Stardust mainnet configuration');
+    }
+    await verifyMainnetStardust(v2Config, env, data);
+  }
   final payer = v2Config == null ? null : PayerKey(chainId: v2Config.chainId, rpc: v2Config.rpc, key: v2Config.payerKey);
   // Tips on messages and paid first messages (stardust_hold.dart, GMFB-161), with v2 on and GHOST_STARDUST_HOLD_KEY_FILE
   // and GHOST_STARDUST_TREASURY set: the hold wallet's own key pays on what it holds, and needs the chain's coin for gas.
@@ -461,6 +476,7 @@ Future<void> _main(List<String> args) async {
           chain: RpcChainV2(v2Config.rpc),
           payer: payer!,
           walletOf: stardust.walletOf,
+          launch: launch ? StardustLaunch(accountOf: accounts.accountOf, phoneKeyOf: handles.phoneKeyOf) : null,
           kinds: StardustKindsOf(
             shop: handles.shopQuote,
             shopDone: handles.shopBought,
@@ -482,6 +498,7 @@ Future<void> _main(List<String> args) async {
     handles.chainLedger = v2;
     stardust
       ..onLinked = ((id, wallet) => v2.linked(id, wallet, plan: handles.planMove, clear: handles.clearForMove))
+      ..beforeWalletChange = v2.freezeLaunch
       ..v2Info = v2.info
       ..v2Route = v2.route;
     if (hold != null) {
@@ -501,11 +518,13 @@ Future<void> _main(List<String> args) async {
   // GHOST_NAMES_REGISTRAR_KEY_FILE, else v2's payer (never on a main network). Only on the relay that
   // keeps the one directory (uplink-main).
   if (proofsKeep) {
-    if (proofsConfig == null || payer == null || rewards == null || proofsConfig.watchers.isEmpty) {
+    final proofPayer = mainnetStardust ? separateProofPayer(env, proofsConfig?.chainId) : payer;
+    if (proofsConfig == null || proofPayer == null || proofPayer.chainId != proofsConfig.chainId || rewards == null || proofsConfig.watchers.isEmpty) {
+      if (mainnetStardust) throw StateError('Separate testnet proof configuration required');
       proofsBroken = true;
       stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; no day is paid until it is fixed (or GHOST_PROOFS is taken out)');
     } else {
-      final proofsChain = RpcChainV2(v2Config!.rpc);
+      final proofsChain = RpcChainV2(proofPayer.rpc);
       proofKeeper = ProofKeeper(
         dataDir: data,
         chainId: proofsConfig.chainId,
@@ -513,7 +532,7 @@ Future<void> _main(List<String> args) async {
         watcherHosts: proofsConfig.watchers,
         read: (to, data) => proofsChain.read(to, data),
         receipt: proofsChain.receipt,
-        payer: payer,
+        payer: proofPayer,
         own: proofWatcher,
         say: stderr.writeln,
       )..start();
@@ -537,8 +556,9 @@ Future<void> _main(List<String> args) async {
   } else if ((env['GHOST_COLLECTIBLE_CONTRACT'] ?? '').isNotEmpty) {
     stderr.writeln('relay: premium username checks disabled. Check both deployment addresses, first block and RPC hosts.');
   }
-  final namesConfig = NamesChainConfig.from(env, v2Config);
-  if (v2 != null && namesConfig == null && (env['GHOST_NAMES_CHAIN_CONTRACT'] ?? '').trim().isNotEmpty) {
+  // A premium directory supersedes the old paid registry mirror.
+  final namesConfig = mainnetStardust || premium != null ? null : NamesChainConfig.from(env, v2Config);
+  if (!mainnetStardust && premium == null && v2 != null && namesConfig == null && (env['GHOST_NAMES_CHAIN_CONTRACT'] ?? '').trim().isNotEmpty) {
     stderr.writeln('relay: usernames stay off the chain: the contract isn\'t an address, or its registrar\'s key (GHOST_NAMES_REGISTRAR_KEY_FILE) is missing or does another job');
   }
   final ownRegistrar = namesConfig?.registrarKey;
@@ -575,6 +595,7 @@ Future<void> _main(List<String> args) async {
     if (stardust != null && v2 != null) {
       stardust.load();
       v2.load();
+      if (mainnetStardust && (v2.broken || stardust.broken)) throw StateError('Stardust ledger unavailable');
       final moved = v2.sweep(stardust.linkedWallets, plan: handles.planMove, clear: handles.clearForMove);
       stdout.writeln('relay: Stardust v2 on (token ${v2Config!.token}, payer ${v2Config.payer}); $moved accounts moved to their wallets at start');
       v2.start();

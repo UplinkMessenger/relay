@@ -2510,6 +2510,7 @@ class Handles {
         case 'unlink':
           // Forgets this install's link on one network.
           if (!known) return;
+          if (network == 'phone' && phoneKeyOf(id) != null) chainLedger?.freezeLaunch(id);
           final gone = _links[id]?.remove(network);
           if (gone != null) {
             if (_links[id]!.isEmpty) _links.remove(id);
@@ -2556,6 +2557,7 @@ class Handles {
           }
           _forgetDisplay(id);
           // Everything about this install, gone: its links, its listing, its watch list, what waited for it.
+          chainLedger?.freezeLaunch(id);
           for (final link in (_links.remove(id) ?? const <String, Map<String, String>>{}).values) {
             if (_account[link['a']] == id) _account.remove(link['a']);
           }
@@ -2884,10 +2886,12 @@ class Handles {
     final a = hexOf(sha256(utf8.encode('ghost-account v1|$network|$account')));
     final before = _account[a];
     if (before != null && before != id) {
+      if (network == 'phone') chainLedger?.freezeLaunch(before);
       _links[before]?.remove(network);
       if (_links[before]?.isEmpty ?? false) _links.remove(before);
     }
     final old = _links[id]?[network];
+    if (network == 'phone' && old != null && old['k'] != k) chainLedger?.freezeLaunch(id);
     if (old != null && old['a'] != a && _account[old['a']] == id) _account.remove(old['a']);
     (_links[id] ??= {})[network] = {'k': k, 'a': a, 'at': _now().toUtc().toIso8601String().substring(0, 10)};
     if (network == 'phone') rememberDestination(id, handle);

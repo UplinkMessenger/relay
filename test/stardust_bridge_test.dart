@@ -589,6 +589,21 @@ void main() {
         expect((s5, souls['ok'], souls['n'], (souls['special'] as List).join()), (200, true, 62122, 'alpha'));
         final (s6, other) = await post('/stardust/souls', {}, _Key(2));
         expect((s6, other['n']), (200, 0), reason: 'each asker is told only their own');
+        final called = <String>[];
+        bridge.v2Route = (asker, what, j) async {
+          called.add(asker);
+          expect(what, 'launch');
+          expect(j, {'claim': true});
+          return (200, {'ok': true, 'state': 'locked'});
+        };
+        final unsigned = await http.postUrl(Uri.parse('http://127.0.0.1:$port/stardust/launch'));
+        final refused = await unsigned.close();
+        expect(refused.statusCode, 401);
+        await refused.drain<void>();
+        expect(called, isEmpty);
+        final (code, receipt) = await post('/stardust/launch', {'claim': true}, me);
+        expect((code, receipt['state']), (200, 'locked'));
+        expect(called, [me.id]);
       } finally {
         http.close(force: true);
         await relay.stop();
