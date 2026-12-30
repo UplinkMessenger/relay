@@ -76,6 +76,7 @@ class Rewards {
     this.personOf,
     this.localForTests = false,
     this.seenOf,
+    this.alreadySettled,
     this.onClosed,
     Future<Map<String, dynamic>?> Function(Uri url)? fetch,
     Future<String?> Function(String host)? netOf,
@@ -117,6 +118,10 @@ class Rewards {
   /// How many watchers saw each relay up on a day, and how many must have: null while that isn't known yet
   /// (relay_proofs.dart's [ProofKeeper.seenOf]). Unset, days are paid as they end, on this relay's count alone.
   final Future<({Map<String, int> seen, int quorum})?> Function(String day)? seenOf;
+
+  /// A restored pre-cutover queue may include a day already posted. A null
+  /// answer defers both credits and expiry until the keeper is authoritative.
+  final Future<bool?> Function(String day)? alreadySettled;
 
   /// A day paid with [seenOf]: every relay that was claimed that day, what it was paid and from what.
   final void Function(String day, List<Payout> rows)? onClosed;
@@ -172,6 +177,7 @@ class Rewards {
   Future<void> start() async {
     try {
       final j = jsonDecode(_file.readAsStringSync()) as Map;
+      if (alreadySettled != null && j['relays'] is! List) throw const FormatException('Missing relay rewards');
       for (final r in (j['relays'] as List? ?? const [])) {
         final c = _Claimed.fromJson(r as Map);
         _relays[c.relay] = c;
@@ -182,7 +188,9 @@ class Rewards {
       for (final w in (j['waiting'] as List? ?? const [])) {
         _waiting[(w as Map)['day'] as String] = [for (final r in w['relays'] as List) _Claimed.fromJson(r as Map)];
       }
-    } catch (_) {}
+    } catch (_) {
+      if (alreadySettled != null) throw StateError('Restore rewards.json before running the mainnet keeper');
+    }
     // Proofs turned off with days still waiting for their watchers: paid on this relay's own count, as before.
     if (seenOf == null && _waiting.isNotEmpty) await _settleWith((_) async => (seen: null, quorum: 0));
     _timer = Timer.periodic(probeEvery, (_) => unawaited(tick()));
@@ -380,10 +388,22 @@ class Rewards {
 
   Future<void> _settleWith(Future<({Map<String, int>? seen, int quorum})?> Function(String day) seenFor) async {
     for (final day in (_waiting.keys.toList()..sort())) {
+      if (alreadySettled != null) {
+        final settled = await alreadySettled!(day);
+        if (settled == null) return;
+        if (settled) {
+          _waiting.remove(day);
+          _save();
+          continue;
+        }
+      }
       var s = await seenFor(day);
       if (s == null) {
         final age = _now().toUtc().difference(DateTime.parse('${day}T00:00:00Z')).inDays;
-        if (age <= waitDays) continue;
+        if (age <= waitDays) {
+          if (alreadySettled != null) return; // postDay requires ascending days
+          continue;
+        }
         s = (seen: const <String, int>{}, quorum: 1 << 30);
       }
       final seen = s.seen;

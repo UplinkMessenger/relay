@@ -9,7 +9,7 @@ import 'package:ghost_relay/stardust_v2.dart' show RpcChainV2;
 /// Checks one day of relay rewards against what is on Monad (lib/relay_proofs.dart; the app's docs/payments/relay-proofs.md).
 /// Anyone can run it: it needs no key, reads only public answers, and sends nothing.
 ///
-///     dart run tool/proofs_check.dart 2026-12-14 [--from https://deepspaceshipping.co] [--rpc https://testnet-rpc.monad.xyz]
+///     dart run tool/proofs_check.dart 2026-12-14 [--from https://deepspaceshipping.co] [--rpc https://rpc.monad.xyz]
 ///       [--pool 5000] [--watchers ewr.deepspaceshipping.co,fra.deepspaceshipping.co,…]
 ///
 /// It reads the day as the keeper serves it (`<from>/proofs/<day>`), and from the chain the roots the contract holds for
@@ -32,15 +32,20 @@ Future<void> main(List<String> args) async {
     exit(2);
   }
   final from = option('from', 'https://deepspaceshipping.co');
-  final rpc = option('rpc', 'https://testnet-rpc.monad.xyz');
+  final rpc = option('rpc', 'https://rpc.monad.xyz');
   final pool = int.tryParse(option('pool', ''));
   final j = await ProofFetch.get(Uri.parse('$from/proofs/$day'), most: 8 << 20);
   if (j == null) {
     stderr.writeln('$from/proofs/$day did not answer');
     exit(2);
   }
-  final contract = '${j['contract']}', n = j['n'] as int;
-  final chainId = j['chain'] as int;
+  final n = ProofWords.dayNumber(day);
+  final domain = ProofWords.verificationDomain(j, n);
+  if (domain == null) {
+    stderr.writeln('The served day or signature domain does not match this release.');
+    exit(1);
+  }
+  const contract = ProofWords.contract, chainId = ProofWords.chain;
   final chain = RpcChainV2([rpc], post: (url, body) => RpcChain.postTo(url, body));
   final said = await chain.ask('eth_chainId', const []);
   if (said == null || said.isEmpty || int.tryParse((said.first as String).substring(2), radix: 16) != chainId) {
@@ -55,8 +60,8 @@ Future<void> main(List<String> args) async {
     stderr.writeln('the contract at $contract could not be read');
     exit(2);
   }
-  final domain = ProofWords.domain(chainId: chainId, contract: contract);
-  final problems = ProofCheck.day(j, domain: domain, chainWatchersRoot: watchersRoot, chainPayoutRoot: payoutRoot, quorum: quorum.toInt(), pool: pool);
+  final requiredQuorum = n < ProofWords.firstDay ? 5 : quorum.toInt();
+  final problems = ProofCheck.day(j, domain: domain, chainWatchersRoot: watchersRoot, chainPayoutRoot: payoutRoot, quorum: requiredQuorum, pool: pool);
 
   final posted = {for (final w in (j['watchers'] as List? ?? const [])) '${(w as Map)['watcher']}': w};
   for (final host in option('watchers', '').split(',').where((h) => h.trim().isNotEmpty)) {
@@ -75,7 +80,7 @@ Future<void> main(List<String> args) async {
   }
 
   final rows = (j['payouts'] as Map?)?['rows'] as List? ?? const [];
-  stdout.writeln('$day: ${posted.length} watchers, ${rows.length} relays, ${(j['payouts'] as Map?)?['total'] ?? 0} Stardust paid, quorum $quorum; contract $contract on chain $chainId');
+  stdout.writeln('$day: ${posted.length} watchers, ${rows.length} relays, ${(j['payouts'] as Map?)?['total'] ?? 0} Stardust paid, quorum $requiredQuorum; contract $contract on chain $chainId');
   if (problems.isEmpty) {
     stdout.writeln('Everything holds.');
     exit(0);

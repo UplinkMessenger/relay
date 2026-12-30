@@ -43,6 +43,7 @@ import 'package:ghost_relay/stardust_buckets.dart';
 import 'package:ghost_relay/stardust_hold.dart';
 import 'package:ghost_relay/stardust_v2.dart';
 import 'package:ghost_relay/stardust_mainnet.dart';
+import 'package:ghost_relay/eip712.dart';
 import 'package:ghost_relay/turn.dart';
 import 'package:ghost_relay/vpn_authority.dart';
 import 'package:ghost_relay/settings_file.dart';
@@ -260,7 +261,11 @@ Future<void> _main(List<String> args) async {
   // the list not https) fails closed below, never back to paying on this relay's own count.
   final proofsKeep = env['GHOST_PROOFS'] == '1';
   if ((proofsKeep || env['GHOST_PROOFS_WATCH'] == '1') && proofsConfig == null) {
+    if (mainnetStardust || env['GHOST_PROOFS_WATCH'] == '1') throw StateError('Use the pinned mainnet RelayProofs deployment');
     stderr.writeln('relay: relay proofs are asked for but their settings don\'t read: GHOST_PROOFS_CONTRACT must be an address and GHOST_PROOFS_LIST, if set, https');
+  }
+  if (mainnetStardust && env['GHOST_REWARDS'] == '1' && !proofsKeep) {
+    throw StateError('Mainnet relay rewards require the proofs keeper');
   }
   final rewards = env['GHOST_REWARDS'] == '1'
       ? Rewards(
@@ -280,6 +285,7 @@ Future<void> _main(List<String> args) async {
                   stderr.writeln('relay: $day paid nothing: relay proofs are on (GHOST_PROOFS=1) but their keeper could not start');
                   return (seen: const <String, int>{}, quorum: 1 << 30);
                 },
+          alreadySettled: !proofsKeep ? null : (day) async => proofKeeper?.settled(day),
           onClosed: !proofsKeep ? null : (day, rows) => proofKeeper?.closed(day, rows),
         )
       : null;
@@ -522,19 +528,28 @@ Future<void> _main(List<String> args) async {
   // GHOST_NAMES_REGISTRAR_KEY_FILE, else v2's payer (never on a main network). Only on the relay that
   // keeps the one directory (uplink-main).
   if (proofsKeep) {
-    final proofPayer = mainnetStardust ? separateProofPayer(env, proofsConfig?.chainId) : payer;
+    // One payer instance orders all sends from this address by pending nonce.
+    final proofPayer = mainnetStardust ? payer : null;
     if (proofsConfig == null || proofPayer == null || proofPayer.chainId != proofsConfig.chainId || rewards == null || proofsConfig.watchers.isEmpty) {
-      if (mainnetStardust) throw StateError('Separate testnet proof configuration required');
+      if (mainnetStardust) throw StateError('Mainnet proofs keeper configuration required');
       proofsBroken = true;
       stderr.writeln('relay: relay proofs not kept here: GHOST_PROOFS=1 needs GHOST_REWARDS=1, Stardust v2\'s payer and GHOST_PROOFS_WATCHERS; no day is paid until it is fixed (or GHOST_PROOFS is taken out)');
     } else {
       final proofsChain = RpcChainV2(proofPayer.rpc);
+      await verifyMainnetProofs(proofsConfig, proofPayer.address, proofsChain);
       proofKeeper = ProofKeeper(
         dataDir: data,
         chainId: proofsConfig.chainId,
         contract: proofsConfig.contract,
         watcherHosts: proofsConfig.watchers,
-        read: (to, data) => proofsChain.read(to, data),
+        read: (to, data) async {
+          final words = await proofsChain.ask('eth_call', [
+            {'to': to, 'data': Eip712.hex0x(data)}, 'finalized',
+          ]);
+          if (words == null || words.length != proofPayer.rpc.length || words.first is! String || words.toSet().length != 1) return null;
+          final result = words.first as String;
+          return RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(result) ? BigInt.parse(result) : null;
+        },
         receipt: proofsChain.receipt,
         payer: proofPayer,
         own: proofWatcher,

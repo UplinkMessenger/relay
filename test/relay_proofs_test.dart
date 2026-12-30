@@ -704,10 +704,15 @@ void main() {
   });
 
   test('the settings name a watcher, a keeper, or neither', () {
+    const contract = ProofWords.contract;
     expect(ProofsConfig.from({'GHOST_PROOFS_WATCH': '1'}), isNull, reason: 'no contract');
+    for (final chain in ['10143', 'bad', '']) {
+      expect(ProofsConfig.from({'GHOST_PROOFS_CONTRACT': contract, 'GHOST_PROOFS_WATCH': '1', 'GHOST_PROOFS_CHAIN': chain}), isNull);
+    }
+    expect(ProofsConfig.from({'GHOST_PROOFS_CONTRACT': ProofWords.source, 'GHOST_PROOFS_WATCH': '1'}), isNull);
     expect(ProofsConfig.from({'GHOST_PROOFS_CONTRACT': contract}), isNull, reason: 'neither');
     final w = ProofsConfig.from({'GHOST_PROOFS_CONTRACT': contract, 'GHOST_PROOFS_WATCH': '1'})!;
-    expect((w.watch, w.keep, w.chainId, w.list.toString()), (true, false, 10143, 'https://deepspaceshipping.co/rewards'));
+    expect((w.watch, w.keep, w.chainId, w.list.toString()), (true, false, 143, 'https://deepspaceshipping.co/rewards'));
     final k = ProofsConfig.from({'GHOST_PROOFS_CONTRACT': contract, 'GHOST_PROOFS': '1', 'GHOST_PROOFS_WATCHERS': 'ewr.deepspaceshipping.co, fra.deepspaceshipping.co ,bad host'})!;
     expect(k.watchers, ['ewr.deepspaceshipping.co', 'fra.deepspaceshipping.co']);
     expect(ProofsConfig.from({'GHOST_PROOFS_CONTRACT': contract, 'GHOST_PROOFS_WATCH': '1', 'GHOST_PROOFS_LIST': 'http://x/rewards'}), isNull, reason: 'https only');

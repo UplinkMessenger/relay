@@ -31,6 +31,21 @@ import 'stardust_v2.dart' show StardustSend;
 /// The words hashed and signed here are RelayProofs.sol's exactly: test/relay_proofs_test.dart and the contract's
 /// test/RelayProofs.t.sol are held to one vector.
 class ProofWords {
+  // Only signature verification of archived evidence refers to the old chain.
+  static const chain = 143, firstDay = 20817, firstImported = 20800;
+  static const contract = '0x18528dedccb83e73a4019f89671904675cd14e78';
+  static const history = '0x79e7105b8e2d56e6ef12dec7532abda60fba6e24074e6f3519998e98357b5722';
+  static const source = '0xd6498684aca291db64af242a1a6f1a7da0588f70';
+
+  static List<int>? verificationDomain(Map record, int n) {
+    final imported = n < firstDay;
+    final network = imported ? 10143 : chain;
+    final target = imported ? source : contract;
+    if (n < firstImported || record['n'] != n || record['day'] != dayName(n) ||
+        record['chain'] != network || record['contract']?.toString().toLowerCase() != target) return null;
+    return domain(chainId: network, contract: target);
+  }
+
   static final dayRootType = Eip712.typeHash('DayRoot(uint32 day,address watcher,bytes32 root,uint32 leaves)');
   static final watcherType = Eip712.typeHash('WatcherRoot(uint32 day,address watcher,bytes32 root,uint32 leaves)');
   static final observationType = Eip712.typeHash('Observation(uint32 day,address watcher,bytes16 relay,uint16 looks,uint16 up,uint16 linked,uint64 carried)');
@@ -388,6 +403,9 @@ class ProofWatcher {
   /// Reads (or makes, the first time) this watcher's key, and today's counts; looks every [every] from then on.
   void start({bool timer = true}) {
     _dir.createSync(recursive: true);
+    if (chainId == ProofWords.chain && (!_keyFile.existsSync() || contract.toLowerCase() != ProofWords.contract)) {
+      throw StateError('Restore this watcher’s existing key and mainnet deployment before starting');
+    }
     if (_keyFile.existsSync()) {
       _key = Eip712.unhex(_keyFile.readAsStringSync().trim());
     } else {
@@ -445,7 +463,7 @@ class ProofWatcher {
   void _roll() {
     final d = _dayOf(_now());
     if (d == _day) return;
-    if (_day >= 0 && _today.isNotEmpty) seal(_day);
+    if (_day >= 0 && _today.isNotEmpty && (chainId != ProofWords.chain || _day >= ProofWords.firstDay)) seal(_day);
     _day = d;
     _today.clear();
     _save();
@@ -453,6 +471,7 @@ class ProofWatcher {
 
   /// Signs and keeps [day]'s counts: its leaves in rising order of relay, their root, and the signature.
   WatcherDay seal(int day) {
+    if (chainId == ProofWords.chain && day < ProofWords.firstDay) throw StateError('Cannot reseal an imported day');
     final leaves = (_today.values.toList()..sort((a, b) => a.relay.compareTo(b.relay)));
     final w = WatcherDay(day: day, watcher: address, root: const [], sig: const [], leaves: leaves);
     final root = ProofWords.root(w.hashes);
@@ -466,7 +485,8 @@ class ProofWatcher {
       final cut = ProofWords.dayName(day - keepDays);
       for (final e in _dir.listSync()) {
         final name = e.uri.pathSegments.last;
-        if (name.startsWith('watch-2') && name.compareTo('watch-$cut') < 0) e.deleteSync();
+        if (name.startsWith('watch-2') && name.compareTo('watch-$cut') < 0 &&
+            (chainId != ProofWords.chain || name.compareTo('watch-${ProofWords.dayName(ProofWords.firstDay)}') >= 0)) e.deleteSync();
       }
     } catch (_) {}
     return sealed;
@@ -673,9 +693,25 @@ class ProofKeeper {
 
   void stop() => _timer?.cancel();
 
+  /// Check the cutover floor, completed local accounting and the on-chain
+  /// posting floor before any rewards are credited. Missing RPCs defer payment.
+  Future<bool?> settled(String day) async {
+    final n = ProofWords.dayNumber(day);
+    if (chainId != ProofWords.chain || contract.toLowerCase() != ProofWords.contract) return null;
+    if (n < ProofWords.firstDay) return true;
+    if (_dayFile(day).existsSync()) {
+      final j = dayOf(day);
+      return j != null && ProofWords.verificationDomain(j, n) != null ? true : null;
+    }
+    final last = await read(contract, ProofWords.call('lastDay()', const []));
+    if (last == null || last < BigInt.from(ProofWords.firstDay - 1)) return null;
+    return last >= BigInt.from(n);
+  }
+
   /// How many of the day's watchers saw each relay up, and the chain's quorum: null until every watcher answered (or
   /// [waitFor] passed) and the chain could be read. Rewards waits for it before it pays the day.
   Future<({Map<String, int> seen, int quorum})?> seenOf(String day) async {
+    if (chainId == ProofWords.chain && ProofWords.dayNumber(day) < ProofWords.firstDay) return null;
     final had = _gathered[day];
     if (had != null) return (seen: had.seen, quorum: had.quorum);
     final n = ProofWords.dayNumber(day);
@@ -709,6 +745,7 @@ class ProofKeeper {
       await take(await (_fetchWith ?? (Uri u) => ProofFetch.get(u, localForTests: localForTests, most: 4 << 20, within: const Duration(seconds: 60)))(Uri.parse('${local ? 'http' : 'https'}://$host/proofs/watch/$day')), host);
     }
     if (missing > 0 && now.isBefore(end.add(waitFor))) return null;
+    if (chainId == ProofWords.chain && BigInt.from(got.length) < q) return null;
     final watchers = got.values.toList()..sort((a, b) => a.watcher.compareTo(b.watcher));
     final g = (seen: ProofCheck.seen(watchers), quorum: q.toInt(), watchers: watchers.take(64).toList());
     _gathered[day] = g;
@@ -717,6 +754,9 @@ class ProofKeeper {
 
   /// The day [day] was paid ([Rewards]): the payouts are made into leaves, the day kept and served, and posted.
   void closed(String day, List<Payout> rows) {
+    if (chainId == ProofWords.chain && (ProofWords.dayNumber(day) < ProofWords.firstDay || _dayFile(day).existsSync())) {
+      throw StateError('Proof day already accounted for');
+    }
     final g = _gathered[day];
     final n = ProofWords.dayNumber(day);
     final sorted = rows.toList()..sort((a, b) => a.relay.compareTo(b.relay));
@@ -778,6 +818,14 @@ class ProofKeeper {
       for (final day in days().reversed) {
         final j = dayOf(day);
         if (j == null || j['posted'] == true || j['gaveUp'] == true) continue;
+        if (chainId == ProofWords.chain) {
+          final number = ProofWords.dayNumber(day);
+          if (number < ProofWords.firstDay) continue;
+          if (ProofWords.verificationDomain(j, number) == null) {
+            say?.call('proofs: mismatched day or deployment for $day, posting stopped');
+            return;
+          }
+        }
         final n = j['n'] as int;
         if (n + lateDays < today) {
           j['gaveUp'] = true;
@@ -797,6 +845,23 @@ class ProofKeeper {
           }
           _write(day, j);
           continue;
+        }
+        if (chainId == ProofWords.chain) {
+          // A day with no rows has a zero payout root. Don't pay gas again
+          // if the previous send landed but its receipt was lost on restart.
+          final last = await read(contract, ProofWords.call('lastDay()', const []));
+          if (last == null || last < BigInt.from(ProofWords.firstDay - 1)) return;
+          if (last >= BigInt.from(n)) {
+            final root = await read(contract, ProofWords.watchersRootCall(n));
+            if (root == null) return;
+            if (root != BigInt.zero && Eip712.hex0x(ProofWords.word(root)) == j['watchersRoot'] && ours.every((b) => b == 0)) {
+              j['posted'] = true;
+              _write(day, j);
+              continue;
+            }
+            say?.call('proofs: posting stopped at $day, check the on-chain record');
+            return;
+          }
         }
         // Sent before: posted where any of its sends went through (a receipt is the chain's word; a read of the root
         // may come from an RPC behind the others, and a day that paid nothing has no root to read). Only a send that
@@ -915,7 +980,7 @@ class Proofs {
 }
 
 /// The settings (deploy/relay.env.example): `GHOST_PROOFS_CONTRACT` (RelayProofs' address), `GHOST_PROOFS_CHAIN`
-/// (10143, Monad's testnet, unless set); `GHOST_PROOFS_WATCH=1` makes this relay a watcher, looking at the relays
+/// (143, Monad mainnet); `GHOST_PROOFS_WATCH=1` makes this relay a watcher, looking at the relays
 /// claimed at `GHOST_PROOFS_LIST` (https://deepspaceshipping.co/rewards unless set); `GHOST_PROOFS=1` on the relay that
 /// pays rewards makes it the keeper, asking the watchers at `GHOST_PROOFS_WATCHERS` (hosts, by commas).
 class ProofsConfig {
@@ -929,12 +994,13 @@ class ProofsConfig {
   static ProofsConfig? from(Map<String, String> env) {
     final contract = (env['GHOST_PROOFS_CONTRACT'] ?? '').trim().toLowerCase();
     final watch = env['GHOST_PROOFS_WATCH'] == '1', keep = env['GHOST_PROOFS'] == '1';
-    if (!Eip712.isAddress(contract) || (!watch && !keep)) return null;
+    final chainId = int.tryParse((env['GHOST_PROOFS_CHAIN'] ?? '143').trim());
+    if (chainId != ProofWords.chain || contract != ProofWords.contract || (!watch && !keep)) return null;
     final list = Uri.tryParse((env['GHOST_PROOFS_LIST'] ?? '').trim().isEmpty ? 'https://deepspaceshipping.co/rewards' : env['GHOST_PROOFS_LIST']!.trim());
     if (list == null || list.scheme != 'https') return null;
     return ProofsConfig(
       contract: contract,
-      chainId: int.tryParse((env['GHOST_PROOFS_CHAIN'] ?? '').trim()) ?? 10143,
+      chainId: ProofWords.chain,
       watch: watch,
       keep: keep,
       list: list,

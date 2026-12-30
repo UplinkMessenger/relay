@@ -4,18 +4,41 @@ import 'dart:io';
 import 'eip712.dart';
 import 'eth_tx.dart';
 import 'keccak.dart';
+import 'relay_proofs.dart';
 import 'secp256k1.dart';
 import 'stardust_bridge.dart';
 import 'stardust_v2.dart';
 
-/// Keep independent network attestation on its original chain. No proof
-/// contract or testnet transaction can use the mainnet gas budget.
-PayerKey? separateProofPayer(Map<String, String> env, int? chainId) {
-  final path = env['GHOST_PROOFS_PAYER_KEY_FILE']?.trim();
-  if (path == null || path.isEmpty || chainId != 10143) return null;
-  final key = Eip712.unhex(File(path).readAsStringSync().trim());
-  if (key.length != 32 || Secp256k1.addressOfScalar(key).toLowerCase() == stardustGasWallet) throw StateError('Invalid proof payer');
-  return PayerKey(chainId: 10143, rpc: const ['https://testnet-rpc.monad.xyz'], key: key);
+/// The keeper uses the existing payer's serialized nonce queue. Verify the
+/// deployment on both mainnet endpoints before any reward can be issued.
+Future<void> verifyMainnetProofs(ProofsConfig config, String payer, RpcChain chain) async {
+  if (config.chainId != ProofWords.chain || config.contract != ProofWords.contract ||
+      !config.keep || payer.toLowerCase() != stardustGasWallet || chain.urls.toSet().length < 2) {
+    throw StateError('Incomplete mainnet proofs configuration');
+  }
+  final networks = await chain.ask('eth_chainId', const []);
+  if (networks == null || networks.length != chain.urls.length || !networks.every((id) => id == '0x8f')) {
+    throw StateError('Relay proofs require Monad mainnet');
+  }
+  Future<void> check(String name, String expected, {bool minimum = false}) async {
+    final answers = await chain.ask('eth_call', [
+      {'to': config.contract, 'data': Eip712.hex0x(ProofWords.call(name, const []))},
+      'finalized',
+    ]);
+    final value = BigInt.parse(expected);
+    if (answers == null || answers.length != chain.urls.length ||
+        answers.toSet().length != 1 || !answers.every((v) => v is String && RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(v) &&
+          (minimum ? BigInt.parse(v) >= value : BigInt.parse(v) == value))) {
+      throw StateError('Relay proofs preflight failed ($name)');
+    }
+  }
+
+  await check('owner()', stardustSafe);
+  await check('keeper()', stardustGasWallet);
+  await check('HISTORY_HASH()', ProofWords.history);
+  await check('FIRST_MAINNET_DAY()', ProofWords.firstDay.toString());
+  await check('lastDay()', (ProofWords.firstDay - 1).toString(), minimum: true);
+  await check('quorum()', '2', minimum: true);
 }
 
 const stardustGasWallet = '0xe960525a3073300df4918dc6883efff60ae99b0d';

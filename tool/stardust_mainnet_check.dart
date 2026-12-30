@@ -24,14 +24,17 @@ Future<void> main(List<String> args) async {
   });
   final current = StardustV2Config.from(env, legacy);
   if (current == null) throw StateError('Missing production configuration');
+  if (env['GHOST_REWARDS'] == '1' && env['GHOST_PROOFS'] != '1') {
+    throw StateError('Mainnet relay rewards require the proofs keeper');
+  }
   if (env['GHOST_PROOFS'] == '1') {
     final proofs = ProofsConfig.from(env);
     if (proofs == null ||
         proofs.watchers.isEmpty ||
-        env['GHOST_REWARDS'] != '1' ||
-        separateProofPayer(env, proofs.chainId) == null) {
-      throw StateError('Separate testnet proof configuration required');
+        env['GHOST_REWARDS'] != '1') {
+      throw StateError('Mainnet proofs keeper configuration required');
     }
+    await verifyMainnetProofs(proofs, current.payer, RpcChainV2(current.rpc));
   }
   await verifyMainnetStardust(current, env, Directory(args.single));
   stdout.writeln('Stardust mainnet preflight passed. No changes made.');
