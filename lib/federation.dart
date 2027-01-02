@@ -3379,6 +3379,9 @@ class Federation {
       'dir': dir,
       'from': asker,
       'name': ?tidy,
+      // Only an upgraded satellite requests routing metadata. Existing
+      // clients strictly validate the public numbered lookup response.
+      if (dir == 'tagged' && said['op'] == 'lookup') 'route': true,
       if (dir == 'displayAs') ...{
         'op': said['op'], 'displayId': said['displayId'],
         if (said['name'] == '') 'name': '',
@@ -3399,7 +3402,9 @@ class Federation {
         if (out['dir'] != 'forgotten' || local == null) return down();
         return unawaited(local.said(asker, {'dir': 'forget'}, tell, key, place));
       }
-      if (out['dir'] == 'whois' && out['id'] is String && out['key'] is String) {
+      final tagged = body['route'] == true && out['dir'] == 'tagged' && out['op'] == 'lookup' &&
+          out['ok'] == true && out['name'] == tidy;
+      if ((out['dir'] == 'whois' || tagged) && out['id'] is String && out['key'] is String) {
         // Their record, where the directory gave one that is theirs: kept here too, so a packet to them can be routed.
         final rec = out['home'];
         if (rec is Map && rec['a'] == out['id'] && rec['k'] == out['key']) {
@@ -3408,7 +3413,10 @@ class Federation {
         } else {
           out.remove('home');
         }
-        if (tidy != null) {
+        if (tagged) {
+          // Keep the verified route in the mesh, never in the bare-name cache.
+          out.remove('home');
+        } else if (tidy != null) {
           _dirSeen[tidy] = (answer: out, at: _now());
           while (_dirSeen.length > 5000) {
             _dirSeen.remove(_dirSeen.keys.first);
@@ -3468,7 +3476,12 @@ class Federation {
       final suffix = place is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(place) ? place : '';
       if (dir == 'tagged') {
         final request = <String, Object?>{'dir': dir, 'name': ?said['name'], 'op': said['op']};
-        return unawaited(h.said(from, request, answer, proved, '${link.url}|$suffix'));
+        return unawaited(h.said(from, request, (reply) {
+          final target = reply['id'];
+          final route = said['route'] == true && request['op'] == 'lookup' && reply['ok'] == true && target is String
+              ? homes.of(target) : null;
+          answer(route == null ? reply : {...reply, 'home': route.toJson()});
+        }, proved, '${link.url}|$suffix'));
       }
       // Only a signed home record can qualify a satellite reservation.
       // Checkout still requires a direct authenticated directory session.

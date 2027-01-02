@@ -13,10 +13,10 @@ void main() {
   late TestRelay box, sat;
   const boxUrl = 'wss://box.test/hub', satUrl = 'wss://sat.test/hub';
 
-  Future<void> make() async {
+  Future<void> make({bool tags = false}) async {
     net = FakeNet();
-    box = TestRelay(net, 'box.test', seed: 1, keep: [boxUrl, satUrl], dirFor: [satUrl], collectibles: true);
-    sat = TestRelay(net, 'sat.test', seed: 2, keep: [boxUrl, satUrl], dirVia: boxUrl);
+    box = TestRelay(net, 'box.test', seed: 1, keep: [boxUrl, satUrl], dirFor: [satUrl], collectibles: true, taggedNames: tags);
+    sat = TestRelay(net, 'sat.test', seed: 2, keep: [boxUrl, satUrl], dirVia: boxUrl, taggedNames: tags);
     await net.pass(const Duration(seconds: 1));
     await net.settle();
     expect(sat.fed.linkedWith(box.id), isTrue);
@@ -32,6 +32,22 @@ void main() {
     expect(who.said.length, greaterThan(before), reason: 'no answer to $what');
     return who.said.last;
   }
+
+  test('a numbered lookup learns the signed route without changing the client reply', () async {
+    await make(tags: true);
+    final maya = Install(), sam = Install();
+    await maya.signIn(box);
+    await maya.giveHome(box);
+    await sam.signIn(sat);
+    await sam.giveHome(sat);
+    final claimed = await ask(maya, {'dir': 'tagged', 'op': 'claim', 'name': 'maya'});
+    expect(claimed['ok'], isTrue);
+    expect(sat.fed.homes.of(maya.id), isNull);
+    final found = await ask(sam, {'dir': 'tagged', 'op': 'lookup', 'name': claimed['name']});
+    expect(found['id'], maya.id);
+    expect(found.containsKey('home'), isFalse);
+    expect(sat.fed.homes.of(maya.id)?.toJson(), box.fed.homes.of(maya.id)!.toJson());
+  });
 
   test('read from the environment: hosts or hubs\' addresses; anything else said as a problem', () {
     final c = FedConfig.fromEnvironment({'GHOST_FED': 'list', 'GHOST_DIR_VIA': 'box.test', 'GHOST_DIR_FOR': 'a.test, wss://b.test/hub,a.test,https://x'});
