@@ -49,6 +49,34 @@ void main() {
     expect(sat.fed.homes.of(maya.id)?.toJson(), box.fed.homes.of(maya.id)!.toJson());
   });
 
+  for (final rooms in ['', boxUrl]) {
+    test('numbered lookup routes between satellites with room home “$rooms”', () async {
+      net = FakeNet();
+      const third = 'wss://third.test/hub';
+      const keep = [boxUrl, satUrl, third];
+      box = TestRelay(net, 'box.test', seed: 1, keep: keep, dirFor: [satUrl, third], collectibles: true, taggedNames: true);
+      sat = TestRelay(net, 'sat.test', seed: 2, keep: keep, roomHome: rooms, dirVia: boxUrl, taggedNames: true);
+      final other = TestRelay(net, 'third.test', seed: 3, keep: keep, roomHome: rooms, dirVia: boxUrl, taggedNames: true);
+      await net.pass(const Duration(seconds: 1));
+      await net.settle();
+      final maya = Install(), sam = Install();
+      await maya.signIn(other);
+      await maya.giveHome(other);
+      await sam.signIn(sat);
+      await sam.giveHome(sat);
+      final claimed = await ask(maya, {'dir': 'tagged', 'op': 'claim', 'name': 'maya'});
+      expect(claimed['ok'], isTrue);
+      expect(box.fed.homes.of(maya.id), isNotNull);
+      final found = await ask(sam, {'dir': 'tagged', 'op': 'lookup', 'name': claimed['name']});
+      expect(found['id'], maya.id);
+      expect(found.containsKey('home'), isFalse);
+      expect(sat.fed.homes.of(maya.id)?.toJson(), other.fed.homes.of(maya.id)!.toJson());
+      sam.send(maya.id, someBytes(64));
+      await net.settle();
+      expect(maya.frames, isNotEmpty);
+    });
+  }
+
   test('read from the environment: hosts or hubs\' addresses; anything else said as a problem', () {
     final c = FedConfig.fromEnvironment({'GHOST_FED': 'list', 'GHOST_DIR_VIA': 'box.test', 'GHOST_DIR_FOR': 'a.test, wss://b.test/hub,a.test,https://x'});
     expect(c.dirVia, boxUrl);

@@ -2355,6 +2355,12 @@ class Hub {
         } else {
           unawaited(local.readLocal(e.id, said, e.place, e.tell));
         }
+      } else if (said['dir'] == 'tagged' && said['op'] == 'lookup' &&
+          federation != null && federation!.passes(said) && federation!.config.dirVia == federation!.config.roomHome) {
+        // Unlike a guest reply from the shared room store, a directory
+        // lookup installs the verified route here before the first DM.
+        // Only reads use this path. Keep owner operations on their session.
+        federation!.passDir(e.id, said, e.tell, key: handles?.provedKey(e.id), place: e.place);
       } else if (_sharedWithRooms(said)) {
         // Never fork the account store while a configured room home is unreachable.
         if (_roomsAway(e, data as String)) {
